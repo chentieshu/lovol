@@ -1,3 +1,4 @@
+import { chatInput,videoInput } from './attachments.js';
 import { productImage, studioPayload, supportsStudio, reserveVideo } from './studio.js';
 import { ratios } from '../shared/studio.js';
 import { chatParts, collectMedia, explainFailure, safeMediaPath } from './outputs.js';
@@ -42,8 +43,24 @@ async function decrypt(env, text) {
 }
 async function bodyOf(request, limit = 32000) {
   if (!request.headers.get('content-type')?.startsWith('application/json')) throw new Error('请提交 JSON 数据。');
-  if (Number(request.headers.get('Content-Length')) > limit * 4) throw new Error('请求过长。');
-  const text = await request.text();
+  // Bound chunked bodies as well. Large payloads consist mostly of ASCII base64.
+  const maxBytes = Math.min(limit * 4, limit + 256000);
+  if (Number(request.headers.get('Content-Length')) > maxBytes) throw new Error('请求过长。');
+  if (!request.body) throw new SyntaxError();
+  const reader = request.body.getReader();
+  let size = 0, text = '';
+  const decoder = new TextDecoder();
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      void reader.cancel().catch(() => {});
+      throw new Error('请求过长。');
+    }
+    text += decoder.decode(value, { stream:true });
+  }
+  text += decoder.decode();
   if (text.length > limit) throw new Error('请求过长。');
   const value=JSON.parse(text);
   if(!value||typeof value!=='object'||Array.isArray(value)) throw new SyntaxError();
@@ -366,7 +383,7 @@ async function pollTask(request, env, config, user, kind, id, content) {
 }
 
 async function generate(request, env, config, user, kind) {
-  const data = await bodyOf(request, kind === 'video' ? 4250000 : 2850000);
+  const data = await bodyOf(request, kind === 'video' ? 15500000 : 2850000);
   if (typeof data.prompt !== 'string' || !data.prompt.trim() || data.prompt.length > 4000) return fail('请输入描述（最多 4000 字）。');
   const image = kind === 'image';
   const size = data.size ?? (image ? '1:1' : '16:9');
@@ -374,12 +391,19 @@ async function generate(request, env, config, user, kind) {
   const duration = data.duration ?? 5;
   if (!image && (!Number.isInteger(duration) || duration < 4 || duration > 30)) return fail('视频时长应为 4 至 30 秒。');
   const payload = { prompt: data.prompt, size, ...(image ? { model: 'muse-image', response_format: 'url' } : { model: 'muse-video', duration }) };
+  if(data.videoSource!==undefined||data.videoMode!==undefined){
+    const clip=!image && data.images && videoInput(data.videoSource,data.videoMode);
+    if(!clip)return fail('请上传 8 MiB 以内的 MP4 文件并选择编辑或续拍。');
+    Object.assign(payload,clip);
+  }
   if (data.images !== undefined) {
     const studio = !image && studioPayload(data);
     if (!studio) return fail('参考图应为 1 至 3 张不同的 JPEG，且不可混用单图参数。');
     Object.assign(payload,studio);
     if (!await supportsStudio(config,request.signal)) return fail('上游未声明 Muse Video 2，请管理员检查模型列表和网关版本。本次未发起生成。', 422);
-    const fingerprint = await digest(JSON.stringify([user.id,config.base,payload]));
+    const {videos,...plan}=payload;
+    const clipHash=videos?await digest(videos[0].url):'';
+    const fingerprint = await digest(JSON.stringify([user.id,config.base,plan,clipHash]));
     if (!await reserveVideo(env.DB,fingerprint,now())) return fail('一分钟内已提交相同方案，请先查看原任务。',409);
   }
   if (data.reference_image !== undefined) {
@@ -425,11 +449,10 @@ async function apiRoute(request, env, ctx, user, path) {
   return chat(request, env, ctx, user, config);
 }
 async function chat(request, env, ctx, user, config) {
-  const data = await bodyOf(request);
-  if (!Array.isArray(data.messages) || !data.messages.length || data.messages.length > 80 || data.messages.some(m => !['user','assistant'].includes(m?.role) || typeof m?.content !== 'string' || m.content.length > 30000)) return fail('对话内容无效或过长。');
-  const kind = 'chat', endpoint = '/v1/chat/completions';
-  const input = data.messages.reduce((sum,m) => sum + m.content.length, 0);
-  const payload = { model: 'muse-spark', messages: data.messages, stream: true, stream_options: { include_usage: true } };
+  const parsed=chatInput(await bodyOf(request,4450000));
+  if(!parsed)return fail('对话或附件无效。最多 5 份附件，其中图片最多 3 张，文档合计不超过 24000 字。');
+  const kind='chat',endpoint='/v1/chat/completions',input=parsed.count;
+  const payload={model:'muse-spark',messages:parsed.messages,stream:true,stream_options:{include_usage:true}};
   const response = await upstream(request, config, endpoint, payload);
   if (!response.ok) {
     ctx.waitUntil(recordUsage(env, user, kind, input, 0, Math.max(response.status, 400)));

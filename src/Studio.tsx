@@ -1,3 +1,5 @@
+import { ClipEditor, type Clip } from './ClipEditor';
+import { jpeg } from './photos';
 import { useEffect, useState, useRef } from 'react';
 import { ArrowUpRight, Check, Clapperboard, Download, LockKeyhole, X } from 'lucide-react';
 import { compile, initial, products, ratios, roles, validDraft, parseProject } from '../shared/studio.js';
@@ -5,7 +7,7 @@ import { FrameReview } from './FrameReview';
 import './studio.css';
 
 type Draft = ReturnType<typeof initial>;
-export type Production = { prompt: string; size: string; duration: number; images: string[] };
+export type Production = Partial<Clip> & { prompt: string; size: string; duration: number; images: string[] };
 const catalog = (sku: string) => '/api/catalog/' + sku;
 function load(key: string) {
   try {
@@ -15,29 +17,6 @@ function load(key: string) {
     /* Storage may be disabled. */
   }
   return initial();
-}
-async function jpeg(blob: Blob) {
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(blob.type) || blob.size > 5_000_000)
-    throw Error('请选择 5 MB 以内的 JPG、PNG 或 WebP。');
-  const bitmap = await createImageBitmap(blob).catch(() => {
-    throw Error('无法解码图片，请重新选择。');
-  });
-  try {
-    if (bitmap.width * bitmap.height > 24000000) throw Error('参考图超过 2400 万像素。');
-    const canvas = document.createElement('canvas');
-    const ratio = Math.min(1, 1440 / Math.max(bitmap.width, bitmap.height));
-    canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
-    canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
-    const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const url = canvas.toDataURL('image/jpeg', 0.88);
-    if (url.length > 1400000) throw Error('压缩后仍超过 1 MB，请缩小图片。');
-    return url;
-  } finally {
-    bitmap.close();
-  }
 }
 function save(name: string, text: string) {
   const a = document.createElement('a');
@@ -58,6 +37,14 @@ export function Studio({
   const key = 'vbox-studio:v1:' + userId;
   const [d, set] = useState(() => load(key));
   const patch = (delta: Partial<Draft>) => set((prev) => ({ ...prev, ...delta }));
+  const [clip, apply] = useState<Clip>();
+  const [source, choose] = useState<File>();
+  const [revision, bump] = useState(0);
+  function clearSource() {
+    apply(undefined);
+    choose(undefined);
+    bump((x) => x + 1);
+  }
   const [images, update] = useState(['', '', '']);
   const [notice, tell] = useState('');
   const [saved, persist] = useState(true);
@@ -69,6 +56,30 @@ export function Studio({
   const submitting = useRef(false);
   const product = products.find((item) => item.sku === d.sku)!;
   const plan = compile(d, !!images[1], !!images[2]);
+  if (clip) {
+    plan.prompt +=
+      '\n' +
+      (clip.videoMode === 'edit'
+        ? '按分镜编辑 @Video1，保留原片中的场景关系与动作连续性，不续拍。'
+        : '从 @Video1 尾帧继续拍摄，分镜时间从接续点算起，保持人物、朝向、场景和光线连续。');
+    if (plan.prompt.length > 4000 && !plan.errors.length) plan.errors.push('提示词超过 4000 字。');
+  }
+  const cuts = plan.shots.slice(0, -1).map((s) => s.end);
+  function reorder(i: number, j: number) {
+    const swap = (items: string[]) => items.map((v, k) => (k === i ? items[j] : k === j ? items[i] : v));
+    patch({ shots: swap(d.shots), lines: swap(d.lines) });
+  }
+  function split(i: number) {
+    const s = plan.shots[i];
+    const insert = (arr: string[]) => [...arr.slice(0, i + 1), '', ...arr.slice(i + 1)];
+    cuts.splice(i, 0, Math.floor((s.start + s.end) / 2));
+    patch({ shots: insert(d.shots), lines: insert(d.lines), cuts });
+  }
+  function remove(i: number) {
+    if (!confirm('删除本段画面与台词，并将时长并入相邻段？')) return;
+    cuts.splice(Math.min(i, cuts.length - 1), 1);
+    patch({ shots: d.shots.filter((_, j) => i !== j), lines: d.lines.filter((_, j) => i !== j), cuts });
+  }
   const refs = plan.refs.map((r) => images[roles.indexOf(r)]);
   const errors = [...plan.errors];
   if (missing && !images[0]) errors.push('目录图不可用，请上传产品图。');
@@ -126,7 +137,7 @@ export function Studio({
     }
   }
   async function restore(file: File) {
-    if (!confirm('导入会替换当前草稿与全部参考图。继续？')) return;
+    if (!confirm('导入会替换当前草稿与全部参考图并移除原片。继续？')) return;
     busy(true);
     tell('');
     try {
@@ -138,6 +149,7 @@ export function Studio({
         await photo.decode();
         if (photo.naturalWidth > 1440 || photo.naturalHeight > 1440) throw Error('方案图片尺寸不符合要求。');
       }
+      clearSource();
       set(project.draft);
       update(project.images);
       broken(false);
@@ -153,12 +165,14 @@ export function Studio({
       !confirm(
         '发送脚本和 ' +
           refs.length +
-          ' 张参考图至已配置的上游，创建 1 个视频任务并消耗额度。确认拥有素材使用权并继续？',
+          ' 张参考图' +
+          (clip ? '及选中的视频片段' : '') +
+          '至已配置的上游，创建 1 个视频任务并消耗额度。确认拥有素材使用权并继续？',
       )
     )
       return;
     submitting.current = true;
-    submit({ prompt: plan.prompt, size: d.size, duration: d.duration, images: refs });
+    submit({ prompt: plan.prompt, size: d.size, duration: d.duration, images: refs, ...clip });
   }
   function edit(field: 'shots' | 'lines', i: number, value: string) {
     patch({ [field]: d[field].map((old, j) => (i === j ? value : old)) });
@@ -166,9 +180,10 @@ export function Studio({
   function changeSku(sku: string) {
     if (
       d.sku === sku ||
-      !confirm('切换产品将重置场地、机位、镜头、台词、产品图和场景图，保留主播、光线和画幅。继续？')
+      !confirm('切换产品将重置场地、机位、镜头、台词、产品图、场景图和原片，保留主播、光线和画幅。继续？')
     )
       return;
+    clearSource();
     const next = initial(sku);
     patch({
       ...next,
@@ -252,17 +267,18 @@ export function Studio({
                 value={d.camera}
                 onChange={(e) => {
                   const camera = e.target.value;
-                  if (confirm('切换机位将重置三个画面动作，保留台词。继续？'))
+                  if (confirm('切换机位将重置画面动作，保留台词。继续？'))
                     patch({
                       camera,
-                      shots:
+                      shots: d.shots.map((_, i) =>
                         camera === '固定机位'
-                          ? [
-                              '平视全景，建筑占画宽约 75%',
-                              '只有树影和玻璃反光自然变化',
-                              '保持相同构图，最后一秒静止',
-                            ]
-                          : initial(d.sku).shots,
+                          ? i === 0
+                            ? '平视全景，建筑占画宽约 75%'
+                            : i === d.shots.length - 1
+                              ? '保持相同构图，最后一秒静止'
+                              : '只有树影和玻璃反光自然变化'
+                          : initial(d.sku).shots[i === 0 ? 0 : i === d.shots.length - 1 ? 2 : 1],
+                      ),
                     });
                 }}
               >
@@ -322,6 +338,7 @@ export function Studio({
             参考图不自动保存，每张 ≤ 5 MB。
             {d.mode === '出镜' && !images[1] ? '主播未配图，形象仅由文字约束。' : ''}
           </small>
+          <ClipEditor key={revision} source={source} choose={choose} clip={clip} apply={apply} busy={busy} />
         </fieldset>
         <div className="vs-plan">
           <fieldset disabled={locked || loading}>
@@ -337,20 +354,59 @@ export function Studio({
               </label>
               <label>
                 目标片长
-                <select value={d.duration} onChange={(e) => patch({ duration: +e.target.value })}>
+                <select value={d.duration} onChange={(e) => patch({ duration: +e.target.value, cuts: [] })}>
                   {Array.from({ length: 27 }, (_, i) => (
-                    <option key={i} value={i + 4}>
+                    <option key={i} value={i + 4} disabled={i + 4 < d.shots.length}>
                       {i + 4} 秒
                     </option>
                   ))}
                 </select>
               </label>
             </div>
+            <div className="shot-track">
+              {plan.shots.map((s, i) => (
+                <span key={i} style={{ flex: s.end - s.start }}>
+                  {i + 1}
+                </span>
+              ))}
+            </div>
+            <small>最多 8 段。移动时画面与台词一起移动，调整总时长会重新分配各段时间。</small>
             {plan.shots.map((s, i) => (
               <div key={i} className="vs-shot">
-                <b>
-                  {s.start} – {s.end} s　{['开场', '细节', '收束'][i]}
-                </b>
+                <div className="clip-buttons">
+                  <b>
+                    {s.start} – {s.end} s · 镜头 {i + 1}
+                  </b>
+                  <button disabled={!i} aria-label={'上移镜头 ' + (i + 1)} onClick={() => reorder(i, i - 1)}>
+                    ↑
+                  </button>
+                  <button
+                    disabled={i === d.shots.length - 1}
+                    aria-label={'下移镜头 ' + (i + 1)}
+                    onClick={() => reorder(i, i + 1)}
+                  >
+                    ↓
+                  </button>
+                  <button disabled={s.end - s.start < 2 || d.shots.length >= 8} onClick={() => split(i)}>
+                    拆分
+                  </button>
+                  <button disabled={d.shots.length === 1} onClick={() => remove(i)}>
+                    删除
+                  </button>
+                </div>
+                {i < cuts.length && (
+                  <label className="shot-time">
+                    切点 {s.end}s
+                    <input
+                      aria-label={'切点 ' + (i + 1)}
+                      type="range"
+                      min={s.start + 1}
+                      max={plan.shots[i + 1].end - 1}
+                      value={s.end}
+                      onChange={(e) => patch({ cuts: cuts.map((t, j) => (i === j ? +e.target.value : t)) })}
+                    />
+                  </label>
+                )}
                 <input
                   aria-label={'画面 ' + (i + 1)}
                   maxLength={160}
@@ -407,7 +463,7 @@ export function Studio({
             </button>
           </div>
           <p>锁定后可下载含参考图的 JSON，供下一条视频复用。含人物图片的文件请妥善保管。</p>
-          <FrameReview size={d.size} seconds={d.duration} />
+          <FrameReview source={source} size={d.size} seconds={d.duration} />
           <p>新版网关需支持 muse-video-2.0 与 images。参考图不能保证完全一致，请抽帧检查后发布。</p>
         </div>
       </div>
@@ -415,7 +471,7 @@ export function Studio({
         <div role="status">
           {notice ||
             errors[0] ||
-            (!saved ? '无法保存本机草稿' : locked ? '已锁定本次脚本和参考图' : '文字草稿已保存在此浏览器')}
+            (!saved ? '无法保存本机草稿' : locked ? '已锁定脚本和素材' : '文字草稿已保存在此浏览器')}
         </div>
         <button disabled={loading || (!locked && !!errors.length)} onClick={() => void freeze()}>
           {locked ? <Check size={16} /> : <LockKeyhole size={15} />}

@@ -2,6 +2,8 @@
 
 基于 Cloudflare Workers Static Assets、D1 和 Email Sending 的中文聊天应用，支持流式对话、图片与视频生成。普通账号提交申请并验证邮箱后须由管理员批准；前台不接触 API Key。管理员邮箱为 `chentieshu520@gmail.com`。
 
+[上下游关系与恢复策略](./SYSTEM-MAP.md) · [视频编辑与复核](./VIDEO-STUDIO.md)
+
 ## 本地开发
 
 需要 Node.js 20.19+ 或 22.12+。

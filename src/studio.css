@@ -402,3 +402,91 @@
   flex-wrap: wrap;
   margin: 8px 0;
 }
+.clip-box {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  background: var(--surface);
+  padding: 14px;
+}
+.clip-box > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.clip-box video {
+  width: 100%;
+  border-radius: 10px;
+  background: #161a18;
+  max-height: 240px;
+}
+.clip-box b,
+.clip-buttons,
+.shot-track,
+.vs label.shot-time {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.clip-box .vs-row span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 60%;
+  font-size: 12px;
+}
+.vs .clip-buttons select {
+  width: auto;
+}
+.clip-track {
+  height: 7px;
+  border-radius: 8px;
+}
+.shot-track {
+  gap: 3px;
+  flex-wrap: nowrap;
+}
+.shot-track span {
+  padding: 5px 0;
+  background: #d4e9de;
+  text-align: center;
+  color: #224d39;
+  border-radius: 5px;
+  font-size: 12px;
+}
+.shot-track span:nth-child(even) {
+  background: #e9f3ed;
+}
+.vs .vs-shot button {
+  padding: 4px 8px;
+  min-height: 28px;
+  font-size: 12px;
+}
+.vs .vs-shot b {
+  margin-right: auto;
+}
+.vs .shot-time input {
+  margin: 0;
+  flex: 1;
+  padding: 0;
+  accent-color: #2f7654;
+  height: 15px;
+}
+@media (min-width: 851px) {
+  .vs-scroll {
+    flex: 1;
+    grid-template-rows: minmax(0, 1fr);
+    overflow: hidden;
+  }
+  .vs-scroll .vs-assets,
+  .vs-scroll .vs-plan {
+    height: 100%;
+    min-height: 0;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #c4d1ca transparent;
+  }
+}
