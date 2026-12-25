@@ -168,20 +168,29 @@ async function adminRoute(request, env, ctx, path) {
   }
   if (path === '/api/admin/settings' && request.method === 'GET') {
     const settings = await env.DB.prepare('SELECT base_url,encrypted_key,updated_at FROM app_settings WHERE id=1').first();
-    return json({ baseUrl: settings?.base_url || '', hasKey: !!settings?.encrypted_key, updatedAt: settings?.updated_at || null });
+    return json({ baseUrl: settings?.base_url ? settings.base_url + '/v1' : '', hasKey: !!settings?.encrypted_key, updatedAt: settings?.updated_at || null });
   }
   if (path === '/api/admin/settings' && request.method === 'PUT') {
     const data = await bodyOf(request);
+    // Store only the origin. All API and media routes already include /v1.
+    const input = typeof data.baseUrl === 'string' ? data.baseUrl.trim() : '';
     let url;
-    try { url = new URL(data.baseUrl); } catch { return fail('请输入有效的 HTTPS 上游地址。'); }
-    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/' || !url.hostname.includes('.')) return fail('上游必须是可信的 HTTPS 根地址，不得包含路径或凭据。');
+    try { url = new URL(input); } catch { return fail('请输入有效的 HTTPS 接口地址。'); }
+    if (url.protocol !== 'https:' || url.username || url.password || !url.hostname.includes('.') ||
+        !/^https:\/\/[^/?#@\\\s]+(?:\/v1)?\/?$/i.test(input) || !['/', '/v1', '/v1/'].includes(url.pathname)) {
+      return fail('请使用 HTTPS 域名或以 /v1 结尾的地址，不要包含凭据、参数或其他路径。');
+    }
     if (data.apiKey !== undefined && (typeof data.apiKey !== 'string' || data.apiKey.length > 512)) return fail('API Key 格式无效。');
-    const existing = await env.DB.prepare('SELECT encrypted_key FROM app_settings WHERE id=1').first();
-    const sealed = data.clearKey ? '' : data.apiKey ? await encrypt(env, data.apiKey.trim()) : existing?.encrypted_key || '';
+    const existing = await env.DB.prepare('SELECT base_url,encrypted_key FROM app_settings WHERE id=1').first();
+    const key = data.apiKey?.trim();
+    if (!data.clearKey && !key && (!existing?.encrypted_key || existing.base_url !== url.origin)) {
+      return fail('首次配置或更换接口域名时，请填写 API Key。');
+    }
+    const sealed = data.clearKey ? '' : key ? await encrypt(env, key) : existing.encrypted_key;
     await env.DB.prepare(`INSERT INTO app_settings(id,base_url,encrypted_key,updated_at) VALUES(1,?,?,?)
       ON CONFLICT(id) DO UPDATE SET base_url=excluded.base_url,encrypted_key=excluded.encrypted_key,updated_at=excluded.updated_at`)
       .bind(url.origin, sealed, now()).run();
-    return json({ ok: true, hasKey: !!sealed });
+    return json({ ok: true, baseUrl: url.origin + '/v1', hasKey: !!sealed });
   }
   return fail('找不到接口。', 404);
 }
@@ -215,7 +224,7 @@ async function mediaRoute(request, env, config, path) {
 }
 async function apiRoute(request, env, ctx, user, path) {
   const config = await settingsForRequest(env);
-  if (!config) return fail('服务尚未由管理员配置 HTTPS 上游和 API Key。', 503);
+  if (!config) return fail('服务尚未配置，请联系管理员设置接口地址和 API Key。', 503);
   if (path.startsWith('/api/media/') && request.method === 'GET') return mediaRoute(request, env, config, path);
   let kind, endpoint, payload, input = 0;
   if (path === '/api/chat' && request.method === 'POST') {
