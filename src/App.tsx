@@ -4,10 +4,11 @@ import { Access, Admin, type User } from './Access';
 import { Outputs, removeMedia, storeMedia, type Artifact } from './Outputs';
 import { chatParts, explainFailure } from '../worker/outputs.js';
 import { detectMode } from './intent.js';
+import { ActivityTrace, type ActivityPhase } from './ActivityTrace';
 
 type Mode = 'chat' | 'image' | 'video';
 type Selection = Mode | 'auto';
-type Message = { media?: Artifact[]; size?: string; duration?: number; id: string; role: 'user' | 'assistant'; content: string; kind?: 'image' | 'video'; url?: string; error?: boolean; taskId?: string; hasReference?: boolean };
+type Message = { phase?: ActivityPhase; progress?: number; startedAt?: number; finishedAt?: number; media?: Artifact[]; size?: string; duration?: number; id: string; role: 'user' | 'assistant'; content: string; kind?: 'image' | 'video'; url?: string; error?: boolean; taskId?: string; hasReference?: boolean };
 type Conversation = { id: string; title: string; updatedAt: number; messages: Message[] };
 const storageKey = (id: string) => `lvovl-conversations-${id}`;
 const suggestions = [
@@ -19,7 +20,7 @@ const suggestions = [
 function readConversations(id: string): Conversation[] {
   try {
     const value = JSON.parse(localStorage.getItem(storageKey(id)) || '[]');
-    return Array.isArray(value) ? value.filter(c => c && typeof c.id === 'string' && Array.isArray(c.messages)) : [];
+    return Array.isArray(value) ? value.filter(c => c && typeof c.id === 'string' && Array.isArray(c.messages)).map(c => ({ ...c, messages:c.messages.map((m:Message) => m.phase && !['done','failed','paused'].includes(m.phase) ? { ...m, phase:'paused', error:!m.taskId, finishedAt:Date.now(), content:m.content || (m.taskId ? '查询已暂停，可以继续查询。' : '页面已重新载入，本次回复已中断。') } : m) })) : [];
   } catch { return []; }
 }
 function errorMessage(status: number, data: unknown): string {
@@ -47,12 +48,12 @@ function pause(signal: AbortSignal, ms: number) {
   });
 }
 
-async function readChat(response: Response, update: (text: string) => void): Promise<{text:string;media:Artifact[]}> {
+async function readChat(response: Response, update: (text: string) => void): Promise<{text:string;media:Artifact[];complete:boolean}> {
   if (!response.ok) throw new Error(errorMessage(response.status, await response.json().catch(() => ({}))));
   if (response.headers.get('content-type')?.includes('application/json')) {
     const { text, media = [] } = await parseJson(response);
     if (!text && !media.length) throw new Error('服务未返回内容。');
-    return { text: text || '', media };
+    return { text: text || '', media, complete:true };
   }
   if (!response.body) throw new Error('浏览器不支持流式响应。');
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -85,7 +86,7 @@ async function readChat(response: Response, update: (text: string) => void): Pro
     complete = false;
   }
   if (!answer && !media.length) throw new Error('服务没有返回内容，请稍后重试。');
-  return { text: answer + (complete ? '' : '\n\n> 连接提前结束，回答可能不完整。'), media };
+  return { text: answer + (complete ? '' : '\n\n> 连接提前结束，回答可能不完整。'), media, complete };
 }
 
 export default function App() {
@@ -133,37 +134,37 @@ export default function App() {
     const files = task.media?.length ? task.media : task.url ? [{ kind:reply.kind || 'file', url:task.url }] : [];
     if (!files.length || !user) throw new Error('任务已结束，未收到文件。');
     const media = await storeMedia(files,user.id,setNotice);
-    updateMessage(id,reply.id,{ content: (reply.kind === 'video' ? '视频' : '图片') + '任务已完成', media, taskId:undefined, error:false });
+    updateMessage(id,reply.id,{ content: '', media, taskId:undefined, error:false, phase:'done', progress:100, finishedAt:Date.now() });
   }
 
   async function track(id: string, reply: Message, taskId: string, signal: AbortSignal) {
-    const label = reply.kind === 'video' ? '视频' : '图片';
     const start = Date.now();
     let failures = 0;
-    updateMessage(id, reply.id, { taskId, error: false, content: label + '任务已提交，正在查询…' });
+    updateMessage(id, reply.id, { taskId, error: false, content: '', phase:'submitted', progress:undefined, startedAt:start, finishedAt:undefined });
     while (Date.now() - start < 900000) {
       await pause(signal, failures ? Math.min(15000, 3000 * 2 ** failures) : reply.kind === 'video' ? 5000 : 3000);
       const response = await fetch('/api/' + reply.kind + '/' + encodeURIComponent(taskId), { signal }).catch(() => null);
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       if (response?.status === 404) {
-        updateMessage(id, reply.id, { error:true, taskId:undefined, content:'当前账号或当前上游找不到该任务，请检查服务配置。' });
+        updateMessage(id, reply.id, { error:true, taskId:undefined, content:'当前账号或当前上游找不到该任务，请检查服务配置。', phase:'failed', finishedAt:Date.now() });
         return;
       }
       if (!response || response.status === 429 || response.status >= 500) {
-        if (++failures < 5) continue;
+        if (++failures < 5) { updateMessage(id,reply.id,{phase:'retrying'}); continue; }
         throw new Error(response ? errorMessage(response.status, await response.json().catch(() => ({}))) : '网络异常，稍后可以继续查询。');
       }
       failures = 0;
       const task = await parseJson(response);
       if (task.status === 'failed') {
-        updateMessage(id, reply.id, { error: true, taskId: undefined, content: task.error || '任务失败。' });
+        updateMessage(id, reply.id, { error: true, taskId: undefined, content: task.error || '任务失败。', phase:'failed', finishedAt:Date.now() });
         return;
       }
       if (task.url || task.media?.length) {
+        updateMessage(id,reply.id,{phase:'saving'});
         await finishMedia(id,reply,task);
         return;
       }
-      updateMessage(id, reply.id, { content: label + (task.status === 'queued' ? '排队中' : '生成中') + (Number.isFinite(task.progress) ? ' · ' + task.progress + '%' : '') + ' · 已等待 ' + Math.floor((Date.now()-start)/1000) + ' 秒' });
+      updateMessage(id, reply.id, { phase: task.status === 'queued' ? 'queued' : 'generating', progress: Number.isFinite(task.progress) ? task.progress : undefined });
     }
     throw new Error('等待已超过 15 分钟，可以稍后继续查询原任务。');
   }
@@ -171,7 +172,7 @@ export default function App() {
     if (busy || !reply.taskId || (abortRef.current && !abortRef.current.signal.aborted)) return;
     const controller = new AbortController(); abortRef.current = controller; setBusy(true);
     try { await track(id, reply, reply.taskId, controller.signal); }
-    catch (error) { updateMessage(id, reply.id, { error: true, content: controller.signal.aborted ? '已停止查询。' : (error as Error).message }); }
+    catch (error) { updateMessage(id, reply.id, { error: true, content: controller.signal.aborted ? '已停止查询。' : (error as Error).message, phase: controller.signal.aborted ? 'paused' : 'failed', finishedAt:Date.now() }); }
     finally { if (abortRef.current === controller) { abortRef.current = null; setBusy(false); } }
   }
   async function send(override?: string, overrideMode?: Mode, overrideHistory?: Message[], retryOptions?: Message) {
@@ -183,7 +184,7 @@ export default function App() {
     const previous = overrideHistory ?? conversations.find(c => c.id === id)?.messages ?? [];
     const options = chosenMode === 'chat' ? {} : { size:retryOptions?.size || ratio[chosenMode], duration:retryOptions?.duration || duration };
     const userMessage: Message = { id: crypto.randomUUID(), role: 'user', content: text, kind:chosenMode === 'chat' ? undefined : chosenMode };
-    const reply: Message = { ...options, id: crypto.randomUUID(), role: 'assistant', content: chosenMode === 'chat' ? '' : '正在提交生成任务…', kind: chosenMode === 'chat' ? undefined : chosenMode, hasReference: chosenMode !== 'chat' && !!reference && !retryOptions };
+    const reply: Message = { ...options, id: crypto.randomUUID(), role: 'assistant', content: '', phase:'connecting', startedAt:Date.now(), kind: chosenMode === 'chat' ? undefined : chosenMode, hasReference: chosenMode !== 'chat' && !!reference && !retryOptions };
     setConversations(items => {
       const found = items.find(c => c.id === id);
       if (found) return items.map(c => c.id === id ? { ...c, updatedAt: Date.now(), messages: [...c.messages, userMessage, reply] } : c);
@@ -197,9 +198,10 @@ export default function App() {
         while (messages.length > 1 && JSON.stringify({ messages }).length > 32000) messages.shift();
         if (messages[0].role === 'assistant') messages.shift();
         const response = await fetch('/api/chat', { method: 'POST', headers: authHeaders, body: JSON.stringify({ messages }), signal: controller.signal });
+        if (response.ok) updateMessage(id,reply.id,{phase:'receiving'});
         const result = await readChat(response, content => updateMessage(id, reply.id, { content }));
         const media = await storeMedia(result.media,user.id,setNotice);
-        updateMessage(id,reply.id,{ content:result.text,media });
+        updateMessage(id,reply.id,{ content:result.text,media,phase:result.complete ? 'done' : 'paused',finishedAt:Date.now() });
       } else {
         const reference_image = reference && !retryOptions ? await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
@@ -210,13 +212,14 @@ export default function App() {
         const body = { prompt: text, size: options.size, reference_image, ...(chosenMode === 'video' ? { duration:options.duration } : { async: true }) };
         const response = await fetch('/api/' + chosenMode, { method: 'POST', headers: authHeaders, body: JSON.stringify(body), signal: controller.signal });
         const task = await parseJson(response);
+        updateMessage(id,reply.id,{phase:task.url || task.media?.length ? 'saving' : 'submitted'});
         if (task.url || task.media?.length) await finishMedia(id,reply,task);
         else if (task.id) await track(id, reply, task.id, controller.signal);
         else throw new Error(task.error || '没有收到任务编号。');
       }
     } catch (error) {
-      if (controller.signal.aborted) updateMessage(id, reply.id, { content: chosenMode === 'chat' ? '已停止生成。' : '已停止等待，上游任务可能仍在运行。', error: true });
-      else updateMessage(id, reply.id, { content: error instanceof Error ? error.message : '请求失败，请重试。', error: true });
+      if (controller.signal.aborted) updateMessage(id, reply.id, { content: chosenMode === 'chat' ? '已停止生成。' : '已停止等待，上游任务可能仍在运行。', error: true, phase:'paused', finishedAt:Date.now() });
+      else updateMessage(id, reply.id, { content: error instanceof Error ? error.message : '请求失败，请重试。', error: true, phase:'failed', finishedAt:Date.now() });
     } finally { if (abortRef.current === controller) { abortRef.current = null; setBusy(false); } }
   }
   async function copy(text: string, id: string) { try { await navigator.clipboard.writeText(text); setCopiedId(id); setTimeout(() => setCopiedId(null), 2000); } catch { setNotice('复制失败，请检查浏览器剪贴板权限。'); } }
@@ -248,7 +251,7 @@ export default function App() {
     <div className="main-area">
       <header className="topbar"><div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setMobileOpen(true)} aria-label="打开侧边栏"><Menu size={20}/></button>{!sidebarOpen && <button className="icon-button desktop-expand" onClick={() => setSidebarOpen(true)} title="展开侧边栏"><PanelLeftOpen size={20}/></button>}<span className="model-name">lvovl Ai</span></div><div className="topbar-right"><span className="topbar-status">{user.email}</span><button className="icon-button help-button" onClick={() => void logout()} title="退出登录"><LogOut size={19}/></button></div></header>
       <main className={`conversation ${active ? 'has-messages' : ''}`}>
-        {!active ? <div className="welcome"><div className="welcome-icon"><Sparkles size={28} strokeWidth={1.8}/></div><div className="eyebrow">你的灵感伙伴</div><h1>让想法，继续生长。</h1><p>从一个问题开始，探索更多可能。</p><div className="suggestions">{suggestions.map(s => <button key={s.title} className="suggestion" onClick={() => { selectMode(s.mode || 'auto'); setInput(s.text); textareaRef.current?.focus(); }}><s.icon size={20} strokeWidth={1.7}/><span><strong>{s.title}</strong><small>{s.text}</small></span><ArrowUp className="suggestion-arrow" size={15}/></button>)}</div></div> : <div className="messages" aria-live="polite">{active.messages.map(m => <div key={m.id} className={`message-row ${m.role}`}><div className="message-body">{m.role === 'assistant' && <div className="assistant-avatar"><Sparkles size={15}/></div>}<div className={`message-content ${m.error ? 'error-message' : ''}`}>{m.role === 'user' ? <div className="user-bubble">{m.content}</div> : <div className="assistant-text"><Outputs userId={user.id} text={m.content || (busy && !m.media?.length ? '正在思考…' : '')} media={m.media ?? (m.url && m.kind ? [{kind:m.kind,url:m.url}] : [])}/>{m.content && !m.error && !busy && !m.kind && <button className="copy-button" onClick={() => copy(m.content,m.id)} title="复制回答">{copiedId === m.id ? <Check size={15}/> : <Copy size={15}/>}<span>{copiedId === m.id ? '已复制' : '复制'}</span></button>}{m.taskId && !busy && <button className="retry-button" onClick={() => void resume(active.id,m)}><RotateCcw size={14}/> 继续查询</button>}{m.error && m.hasReference && !m.taskId && <small>请重新选择参考图后提交。</small>}{m.error && !m.taskId && !m.hasReference && !busy && m.id === active.messages.at(-1)?.id && <button className="retry-button" onClick={retry}><RotateCcw size={14}/> {m.kind ? '重新生成' : '重试'}</button>}</div>}</div></div></div>)}<div ref={endRef}/></div>}
+        {!active ? <div className="welcome"><div className="welcome-icon"><Sparkles size={28} strokeWidth={1.8}/></div><div className="eyebrow">你的灵感伙伴</div><h1>让想法，继续生长。</h1><p>从一个问题开始，探索更多可能。</p><div className="suggestions">{suggestions.map(s => <button key={s.title} className="suggestion" onClick={() => { selectMode(s.mode || 'auto'); setInput(s.text); textareaRef.current?.focus(); }}><s.icon size={20} strokeWidth={1.7}/><span><strong>{s.title}</strong><small>{s.text}</small></span><ArrowUp className="suggestion-arrow" size={15}/></button>)}</div></div> : <div className="messages" aria-live="polite">{active.messages.map(m => <div key={m.id} className={`message-row ${m.role}`}><div className="message-body">{m.role === 'assistant' && <div className="assistant-avatar"><Sparkles size={15}/></div>}<div className={`message-content ${m.error ? 'error-message' : ''}`}>{m.role === 'user' ? <div className="user-bubble">{m.content}</div> : <div className="assistant-text">{m.phase && m.startedAt && <ActivityTrace key={m.id} kind={m.kind} phase={m.phase} progress={m.progress} startedAt={m.startedAt} finishedAt={m.finishedAt}/>}<Outputs userId={user.id} text={m.content} media={m.media ?? (m.url && m.kind ? [{kind:m.kind,url:m.url}] : [])}/>{m.content && !m.error && !busy && !m.kind && <button className="copy-button" onClick={() => copy(m.content,m.id)} title="复制回答">{copiedId === m.id ? <Check size={15}/> : <Copy size={15}/>}<span>{copiedId === m.id ? '已复制' : '复制'}</span></button>}{m.taskId && !busy && <button className="retry-button" onClick={() => void resume(active.id,m)}><RotateCcw size={14}/> 继续查询</button>}{m.error && m.hasReference && !m.taskId && <small>请重新选择参考图后提交。</small>}{m.error && !m.taskId && !m.hasReference && !busy && m.id === active.messages.at(-1)?.id && <button className="retry-button" onClick={retry}><RotateCcw size={14}/> {m.kind ? '重新生成' : '重试'}</button>}</div>}</div></div></div>)}<div ref={endRef}/></div>}
       </main>
       <div className="composer-wrap"><div className="composer"><textarea ref={textareaRef} value={input} maxLength={4000} onChange={e => {
         const next = e.target.value;

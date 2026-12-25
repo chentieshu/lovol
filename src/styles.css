@@ -47,3 +47,30 @@
 .lightbox-error a{color:#c0e9ce}
 .lightbox-counter{text-align:center;height:36px;color:#a2afa6;font-size:12px}
 @media(max-width:600px){.lightbox-toolbar{padding:8px 12px}.lightbox-actions a span{display:none}.lightbox-stage{gap:2px;padding:0 5px}.lightbox-arrow{width:36px;height:36px;min-width:36px;padding:4px}.media-preview-label{bottom:7px;right:7px}}
+
+.activity-trace{width:min(100%,480px);margin:0 0 12px;color:#5a695f;font-size:12px;line-height:1.5}
+.activity-summary{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:4px 8px 4px 2px;text-align:left;border:0;border-radius:8px;background:transparent;color:inherit;font-size:12px;font-weight:560}
+.activity-summary:hover{background:#eef3ed}
+.activity-spark{display:inline-grid;place-items:center;width:23px;height:23px;flex:none;border-radius:7px;background:#edf4eb;color:#3e8060}
+.activity-trace.is-active .activity-spark{background:linear-gradient(110deg,#e3f0e5,#fafdf9,#e3f0e5);background-size:200% 100%;animation:activity-shimmer 2.4s linear infinite}
+.activity-trace.is-stopped .activity-spark{color:#a46855;background:#faeee8}
+.activity-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.activity-percent{color:#398363;font-variant-numeric:tabular-nums}
+.activity-time{margin-left:auto;color:#9aa69c;white-space:nowrap;font-variant-numeric:tabular-nums}
+.activity-chevron{flex:none;color:#9aa69c;transition:transform .18s}
+.activity-summary[aria-expanded="true"] .activity-chevron{transform:rotate(180deg)}
+.activity-detail{margin:4px 0 2px 12px;padding:4px 0 7px 19px;border-left:1px solid #dfe9df}
+.activity-steps{display:grid;gap:12px;list-style:none;margin:0;padding:0}
+.activity-steps li{display:flex;align-items:center;gap:9px;min-height:17px}
+.activity-steps svg{flex:none}
+.activity-steps .is-done{color:#3e8561}
+.activity-steps .is-current{color:#384c3c;font-weight:600}
+.activity-steps .is-pending{color:#a5afa6}
+.activity-trace.is-stopped .is-current{color:#9e624d}
+.activity-spinner{animation:activity-spin 1.3s linear infinite}
+.activity-progress{height:4px;margin:13px 10px 0 22px;border-radius:4px;background:#e5eee4;overflow:hidden}
+.activity-progress span{display:block;height:100%;border-radius:inherit;background:#54a37a;transition:width .35s}
+@keyframes activity-shimmer{to{background-position-x:-200%}}
+@keyframes activity-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.activity-trace.is-active .activity-spark,.activity-spinner{animation:none}.activity-chevron,.activity-progress span{transition:none}}
+@media(max-width:520px){.activity-trace{width:100%;max-width:360px}.activity-summary{min-height:40px}}
