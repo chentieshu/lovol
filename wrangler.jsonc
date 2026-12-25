@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "lvovl-ai",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-25",
+  "assets": { "directory": "./dist", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "lvovl-ai", "database_id": "f5b06218-4e9c-4c1f-9b49-d6869b534986", "migrations_dir": "migrations" }],
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["noreply@lvovl.ai"] }],
+  "vars": { "ADMIN_EMAIL": "chentieshu520@gmail.com", "EMAIL_FROM": "noreply@lvovl.ai" },
+  "routes": [{ "pattern": "lvovl.ai", "custom_domain": true }, { "pattern": "www.lvovl.ai", "custom_domain": true }],
+  "observability": { "enabled": true, "traces": { "enabled": true } }
+}
