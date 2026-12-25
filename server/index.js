@@ -9,6 +9,8 @@ app.use(express.json({ limit: '1mb' }));
 
 const upstream = (process.env.MUSE2API_BASE_URL || 'http://fr5.switched.cloud:20188').replace(/\/+$/, '');
 const keyFor = (req) => process.env.MUSE2API_KEY || req.get('x-muse-key') || '';
+const upstreamUrl = new URL(upstream);
+const secureUpstream = upstreamUrl.protocol === 'https:' || ['localhost', '127.0.0.1', '::1'].includes(upstreamUrl.hostname);
 
 export function mediaPath(url) {
   try {
@@ -21,6 +23,7 @@ export function mediaPath(url) {
 }
 
 async function request(req, endpoint, { method = 'POST', body, signal } = {}) {
+  if (!secureUpstream) return { error: '上游使用明文 HTTP，请将 MUSE2API_BASE_URL 配置为 HTTPS 后再发送密钥。', status: 503 };
   const key = keyFor(req);
   if (!key) return { error: '请先在连接设置中填写 API Key。', status: 401 };
   try {
@@ -45,7 +48,7 @@ async function jsonResult(res, result) {
   return res.status(response.status).json(data);
 }
 
-app.get('/api/config', (_req, res) => res.json({ configured: !!process.env.MUSE2API_KEY, upstream: new URL(upstream).host }));
+app.get('/api/config', (_req, res) => res.json({ configured: !!process.env.MUSE2API_KEY, upstream: upstreamUrl.host, secure: secureUpstream }));
 
 app.post('/api/chat', async (req, res) => {
   const messages = req.body?.messages;
