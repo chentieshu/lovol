@@ -69,3 +69,17 @@ test('project files stay local and cannot inject remote resources or override su
   for (const images of [['https://example.com', '', ''], [photo, photo, ''], ['', '', ''], [photo]])
     assert.throws(() => parseProject(JSON.stringify({ ...data, images })));
 });
+
+test('legacy timelines and custom cuts stay continuous, valid and importable',async()=>{
+  const {parseProject}=await import('../shared/studio.js');
+  const project=draft=>parseProject(JSON.stringify({version:1,draft,images:['data:image/jpeg;base64,/9j/AAAA','','']})).draft;
+  const legacy=initial();delete legacy.cuts;
+  assert.deepEqual(compile(project(legacy)).shots.map(s=>s.end),[6,14,20]);
+  const draft={...legacy,shots:['a','b','c','d'],lines:['1','2','3','4'],cuts:[3,10,15]};
+  assert.deepEqual(compile(project(draft)).shots.map(s=>[s.start,s.end]),[[0,3],[3,10],[10,15],[15,20]]);
+  for(const cuts of [[1,1,3],[0,4,6],[3,4,20],[1,2],[3,2,8],[2,3,4.2]])assert.throws(()=>project({...draft,cuts}));
+  for(let n=1;n<=8;n++){
+    const d={...legacy,duration:Math.max(n,4),shots:Array(n).fill('a'),lines:Array(n).fill('a')};
+    assert.ok(compile(project(d)).shots.every(s=>s.end>s.start));
+  }
+});

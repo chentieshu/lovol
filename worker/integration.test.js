@@ -214,3 +214,43 @@ test('studio checks model support and sends only ordered images, once, via the u
   assert.equal(events.size,1);
   assert.equal((await request('image',body)).status,400);
 });
+
+test('multimodal chat sends ordered images and document text on the last turn only',async t=>{
+  const {request,calls}=await app(t,()=>Response.json({choices:[{message:{content:'ok'}}]}));
+  const a={name:'a.jpg',kind:'image',value:'data:image/jpeg;base64,/9j/AAAA'};
+  const b={...a,name:'b.jpg',value:'data:image/jpeg;base64,/9j/BBBB'};
+  const doc={name:'studio.txt',kind:'document',value:'Vbox Studio 29.7 m²'};
+  const history=[...messages,{role:'assistant',content:'hi'},{role:'user',content:'Compare',tool_calls:[]}];
+  const r=await request('chat',{messages:history,attachments:[a,doc,b]});
+  assert.equal(r.status,200);
+  const body=calls[0].body;
+  assert.deepEqual(body.messages.slice(0,2),history.slice(0,2));
+  const [text,...images]=body.messages[2].content;
+  assert.match(text.text,/Vbox Studio 29.7/);
+  assert.deepEqual(images,[a,b].map(x=>({type:'image_url',image_url:{url:x.value}})));
+  assert.equal(body.messages[2].tool_calls,undefined);
+  for(const attachments of [[a,a],[{...b,value:'https://example.com/image'}],[{...doc,value:'x'.repeat(24001)}],[{...doc,name:'bad\nname'}],Array(6).fill(doc)]){
+    assert.equal((await request('chat',{messages,attachments})).status,400);
+  }
+  assert.equal(calls.length,1);
+});
+
+test('studio validates MP4 source and deduplicates per video and mode',async t=>{
+  const {request,calls}=await app(t,({url})=>Response.json(url.endsWith('models')?
+    {data:[{id:'muse-video-2.0'}]}:{id:'video_1',status:'queued'}));
+  const videoSource='data:video/mp4;base64,'+btoa('\0\0\0\x18ftypisom'+ '0'.repeat(12));
+  const data={prompt:'@Video1',videoSource,videoMode:'extend',images:['data:image/jpeg;base64,/9j/AAAA']};
+  for(const patch of [{videoMode:'ignore'},{images:undefined},{videoSource:'https://example.com/a.mp4'},{videoSource:'data:video/mp4;base64,'+btoa('random text here')}]){
+    assert.equal((await request('video',{...data,...patch})).status,400);
+  }
+  assert.equal(calls.length,0);
+  for(const videoMode of ['edit','extend']){
+    const params={...data,videoMode};
+    assert.ok((await request('video',params)).ok);
+    const {body}=calls.at(-1);
+    assert.equal(body.video_mode,videoMode);
+    assert.deepEqual(body.videos,[{url:videoSource}]);
+    assert.equal((await request('video',params)).status,409);
+  }
+  assert.equal(calls.filter(c=>c.url.endsWith('/videos')).length,2);
+});

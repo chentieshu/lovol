@@ -26,3 +26,10 @@
 - [许恩整理的资源](https://x.com/enxu931/status/2133587883042988274) 中的 [提示词结构与抽帧](https://github.com/masonmosen/muse-video-prompt-skill) 和 [分镜连续性](https://github.com/dichenxiang/muse-video-prompt) 用于组织参考分工、声音、动作和检查步骤。
 - [Meta 媒体生成](https://ai.meta.com/media-generation/) 介绍产品能力。这里的 HTTP 字段依据 muse2api 兼容网关的 VideoRequest、模型列表和测试，不能当作 Meta 官方 API 保证。分辨率、帧率、口型和多图还原程度以实际结果为准。
 - [Beautiful UI Thinking](https://www.beautifului.dev/#thinking-state) 的折叠摘要与分步记录用于呈现已观察到的事件。浏览器刷新后保留任务状态，详细的本次阶段记录仅在当前组件内保存。
+
+## 自定义分镜与原片
+
+- 在时间轴拆分、删除或移动镜头。最多 8 段，每段最短 1 秒。切点滑杆约束在相邻切点之间，调整片长会重新分配时间。镜头顺序、切点和台词随方案保存。旧版三段方案仍可导入。
+- 原片区支持浏览器可播放的 MP4，文件上限 100 MiB。选择入点和出点后可预览、导出主视频和主音轨。剪辑依赖浏览器 WebCodecs 及相应编解码器，输出边界可能有一帧误差。抽帧复核可直接读取原片。
+- 选择「编辑原片」或「接续尾帧」再点击「应用片段」。已应用的片段上限 8 MiB、120 秒。更换模式、调整边界或移除原片会取消应用。确认生成时 Worker 将 videoSource 与 videoMode 转为 videos 和 video_mode。网关只声明模型并不证明支持这些参数，请核对实际版本。
+- 原片、剪辑结果及应用状态不保存在方案和草稿中。需复用时先导出 MP4，下次导入方案后再次应用。出片前对照产品、人物、场景、光向和台词复核。

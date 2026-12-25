@@ -55,7 +55,7 @@ async function sample(file: File, signal: AbortSignal) {
   }
 }
 
-export function FrameReview({ size, seconds }: { size: string; seconds: number }) {
+export function FrameReview({ size, seconds, source }: { source?: File; size: string; seconds: number }) {
   const [result, set] = useState<Results>();
   const [status, message] = useState('');
   const [grid, toggle] = useState(true);
@@ -88,6 +88,7 @@ export function FrameReview({ size, seconds }: { size: string; seconds: number }
     <details className="vs-review">
       <summary>抽帧复核 · 参考片或成片</summary>
       <p>在本机选取视频，读取 5 个时间点。抽帧不上传，人物和结构须人工核对。</p>
+      {source && <button onClick={() => void read(source)}>复核已选原片</button>}
       <input
         type="file"
         aria-label="本地复核视频"

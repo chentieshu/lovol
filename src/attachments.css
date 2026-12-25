@@ -1,0 +1,231 @@
+.composer-wrap .composer {
+  position: relative;
+  border-radius: 23px;
+  padding: 16px;
+  background: #fff;
+  box-shadow:
+    0 4px 16px #18382708,
+    0 1px 3px #18382710;
+}
+.composer-wrap .composer:focus-within {
+  border-color: #97b9a7;
+}
+.composer-wrap .composer textarea {
+  padding: 2px 4px;
+  min-height: 47px;
+  font-size: 15px;
+}
+.composer .mode-button,
+.composer .send-button {
+  border-radius: 22px;
+}
+.composer .send-button {
+  width: 38px;
+  height: 38px;
+}
+.att-buttons,
+.att-send,
+.att-card,
+.att-open,
+.att-popup header,
+.att-preview header,
+.att-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.att-send {
+  margin-left: auto;
+}
+.att-buttons button,
+.att-card button,
+.att-popup button,
+.att-status button,
+.att-preview button,
+.dictate {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  min-width: 32px;
+  min-height: 34px;
+  border: 0;
+  background: none;
+  padding: 5px;
+  color: #47554f;
+  border-radius: 10px;
+}
+.att-buttons button:first-child {
+  border-radius: 50%;
+  background: #f3f5f2;
+  width: 35px;
+}
+.att-buttons button:hover,
+.att-popup button:hover,
+.att-card button:hover,
+.dictate:hover,
+.att-buttons button[aria-expanded='true'] {
+  background: #edf4ef;
+  color: #205b43;
+}
+.att-list {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 12px;
+  overflow-x: auto;
+}
+.att-card {
+  border-radius: 14px;
+  background: #f8f9f7;
+  box-shadow: inset 0 0 0 1px #e4e9e3;
+  flex: none;
+  padding: 3px 5px;
+  gap: 0;
+}
+.att-card .att-open {
+  justify-content: start;
+  text-align: left;
+}
+.att-card img {
+  object-fit: cover;
+  border-radius: 8px;
+  height: 39px;
+  width: 39px;
+}
+.att-card b,
+.att-card small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 145px;
+  font-size: 12px;
+}
+.att-card small {
+  font-size: 11px;
+  font-weight: 400;
+  color: #627469;
+  margin-top: 3px;
+}
+.att-popup {
+  background: #fff;
+  border-radius: 16px;
+  border: 1px solid #dce4de;
+  box-shadow: 0 10px 24px #133b2014;
+  max-height: 210px;
+  overflow: auto;
+  margin-bottom: 12px;
+  padding: 9px;
+  font-size: 13px;
+}
+.att-popup header,
+.att-preview header {
+  justify-content: space-between;
+}
+.att-popup header,
+.att-popup small {
+  color: #55675e;
+  padding: 0 6px;
+}
+.att-popup > button {
+  justify-content: start;
+  text-align: left;
+  width: 100%;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.att-preview {
+  padding: 20px;
+  max-width: min(760px, 94vw);
+  width: 100%;
+  border: none;
+  border-radius: 20px;
+  max-height: 85dvh;
+}
+.att-preview::backdrop {
+  background: #081c1866;
+}
+.att-preview img {
+  display: block;
+  object-fit: contain;
+  max-height: 70dvh;
+  max-width: 100%;
+  margin: auto;
+}
+.att-preview pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 60dvh;
+  overflow: auto;
+  line-height: 1.65;
+}
+.att-preview b,
+.att-status {
+  overflow-wrap: anywhere;
+}
+.att-status {
+  font-size: 13px;
+  color: #34604a;
+  margin-bottom: 6px;
+}
+.att-error {
+  color: #954223;
+}
+.att-drop {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  inset: 0;
+  border-radius: 19px;
+  border: 2px dashed var(--accent);
+  background: #f1fcf6ee;
+  color: #285b47;
+  pointer-events: none;
+  z-index: 11;
+}
+.sent-file {
+  font-size: 12px;
+  color: #32694e;
+  padding-bottom: 5px;
+}
+@media (max-width: 550px) {
+  .composer-wrap .composer {
+    padding: 10px;
+  }
+  .att-buttons,
+  .composer .composer-tools,
+  .att-send {
+    gap: 1px;
+  }
+  .composer .mode-button {
+    gap: 3px;
+    padding: 7px;
+  }
+  .att-buttons button {
+    min-width: 29px;
+  }
+  .composer-wrap .composer textarea {
+    font-size: 16px;
+  }
+  .composer .mode-menu {
+    left: -94px;
+    max-width: 83vw;
+  }
+  .composer-wrap .att-popup {
+    max-height: 160px;
+  }
+}
+@media (max-width: 374px) {
+  .att-buttons button:nth-child(3) {
+    display: none;
+  }
+}
+.thread-live {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #11865d;
+  box-shadow: 0 0 0 3px #1585581a;
+  flex: none;
+}

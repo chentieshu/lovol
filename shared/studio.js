@@ -71,6 +71,7 @@ export function initial(sku = 'studio') {
     camera: '分镜',
     shots: ['平视全景，完整展示正面与场地关系', p.detail, '回到起始构图，最后一秒定格'],
     lines: [...p.lines],
+    cuts: /** @type {number[]} */ ([]),
   };
 }
 export function validDraft(d) {
@@ -85,7 +86,15 @@ export function validDraft(d) {
     ['旁白', '出镜', '无对白'].includes(d.mode) &&
     ['分镜', '固定机位'].includes(d.camera) &&
     [d.site, d.light, d.host, d.voice].every(field) &&
-    [d.shots, d.lines].every((a) => Array.isArray(a) && a.length === 3 && a.every(field))
+    [d.shots, d.lines].every(
+      (a) => Array.isArray(a) && a.length >= 1 && a.length <= Math.min(8, d.duration) && a.every(field),
+    ) &&
+    d.shots.length === d.lines.length &&
+    (d.cuts === undefined ||
+      (Array.isArray(d.cuts) &&
+        (!d.cuts.length ||
+          (d.cuts.length === d.shots.length - 1 &&
+            d.cuts.every((t, i) => Number.isInteger(t) && t > (d.cuts[i - 1] || 0) && t < d.duration)))))
   );
 }
 /** @param {ReturnType<typeof initial>} d */
@@ -96,7 +105,13 @@ export function compile(d, hostRef = false, siteRef = false) {
     spoken = d.mode !== '无对白',
     fixed = d.camera === '固定机位';
   const refs = [roles[0], ...(cast && hostRef ? [roles[1]] : []), ...(siteRef ? [roles[2]] : [])];
-  const bounds = [0, Math.round(d.duration * 0.3), Math.round(d.duration * 0.7), d.duration];
+  const n = d.shots.length;
+  const cuts = d.cuts?.length
+    ? d.cuts
+    : n === 3
+      ? [Math.round(d.duration * 0.3), Math.round(d.duration * 0.7)]
+      : Array.from({ length: n - 1 }, (_, i) => Math.round(((i + 1) * d.duration) / n));
+  const bounds = [0, ...cuts, d.duration];
   const shots = d.shots.map((action, i) => ({
     start: bounds[i],
     end: bounds[i + 1],
@@ -166,6 +181,6 @@ export function parseProject(text) {
   )
     throw Error('不是有效的 Vbox 方案文件。');
   const draft = initial();
-  for (const key of Object.keys(draft)) draft[key] = data.draft[key];
+  for (const key of Object.keys(draft)) draft[key] = data.draft[key] ?? draft[key];
   return { draft, images: data.images };
 }
