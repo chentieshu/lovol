@@ -10,6 +10,7 @@ async function app(t, respond) {
   const admin = { id: 'u1', email: 'admin@example.com', role: 'admin' };
   const account = { ...admin };
   const events = new Map();
+  const leases = new Map();
   let settings;
   const env = {
     ADMIN_EMAIL: admin.email, DATA_KEY: btoa('x'.repeat(32)),
@@ -24,6 +25,11 @@ async function app(t, respond) {
         },
         async run() {
           const [a,b,c,d,e,f,g,h] = this.args;
+          if (sql.includes('INSERT INTO rate_limits')) {
+            if (leases.get(a)>c) return {meta:{changes:0}};
+            leases.set(a,b);
+            return {meta:{changes:1}};
+          }
           if (sql.includes('INSERT INTO app_settings')) settings = { base_url: a, encrypted_key: b };
           if (sql.includes('INSERT INTO usage_events')) events.set(a, { user:b, kind:c, input:d, output:e, tokens:[f,g], status:h });
           if (sql.includes('UPDATE usage_events') && events.get(c)?.status === 202) events.get(c).status = a;
@@ -189,4 +195,22 @@ test('diagnostics distinguishes HTTP 200 from readiness and does not return raw 
   assert.equal(ready.warning,true);
   assert.match(ready.detail,/没有可用账号/);
   assert.doesNotMatch(JSON.stringify(r),/hidden/);
+});
+
+test('studio checks model support and sends only ordered images, once, via the usual video route', async t=>{
+  let enabled=false;
+  const {calls,request,events}=await app(t,({url})=>url.endsWith('/models')
+    ?Response.json({data:[{id:enabled?'muse-video-2.0':'muse-video'}]})
+    :Response.json({id:'studio_1',status:'queued'}));
+  const images=['/9j/AAAA','/9j/AAAB','/9j/AAAC'].map(s=>'data:image/jpeg;base64,'+s);
+  const body={prompt:'@Image1 @Image2 @Image3',images,duration:30,size:'9:16'};
+  assert.equal((await request('video',body)).status,422);
+  assert.equal(calls.length,1);
+  enabled=true;
+  assert.equal((await (await request('video',body)).json()).id,'studio_1');
+  assert.deepEqual(calls.at(-1).body,{...body,model:'muse-video-2.0',images:images.map(url=>({url}))});
+  assert.equal((await request('video',body)).status,409);
+  assert.equal(calls.filter(c=>c.url.endsWith('/videos')).length,1);
+  assert.equal(events.size,1);
+  assert.equal((await request('image',body)).status,400);
 });

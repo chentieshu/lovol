@@ -1,0 +1,404 @@
+.vs-entry,
+.vs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 10px;
+  font: 500 13px var(--font);
+  color: var(--text);
+  min-height: 36px;
+}
+.vs-entry,
+.vs button[aria-pressed='true'] {
+  color: #22563f;
+  background: #e7f1eb;
+  border-color: #aecbbd;
+}
+.vs-entry:hover,
+.vs button:enabled:hover {
+  border-color: var(--accent);
+}
+.vs {
+  color: var(--text);
+  width: min(1040px, 96vw);
+  max-width: none;
+  height: min(900px, 94dvh);
+  max-height: none;
+  border: none;
+  padding: 0;
+  border-radius: 22px;
+  box-shadow: 0 24px 100px #0e2b2438;
+  background: #fff;
+  font: 14px/1.55 var(--font);
+}
+.vs[open] {
+  display: flex;
+  flex-direction: column;
+}
+.vs::backdrop {
+  background: #122a2566;
+  backdrop-filter: blur(5px);
+}
+.vs header,
+.vs footer,
+.vs header span,
+.vs-row,
+.vs-tools,
+.vs-checks,
+.vs figcaption {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.vs header,
+.vs footer {
+  padding: 15px 26px;
+}
+.vs header {
+  border-bottom: 1px solid var(--border);
+  font-size: 17px;
+  font-weight: 650;
+}
+.vs header small {
+  letter-spacing: 1.8px;
+  color: var(--accent);
+  font-size: 10px;
+}
+.vs header button {
+  margin-left: auto;
+  border: none;
+}
+.vs-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  grid-template-columns: 46% 54%;
+  align-items: start;
+}
+.vs fieldset {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+  display: grid;
+  gap: 13px;
+}
+.vs .vs-assets,
+.vs-plan {
+  padding: 22px 26px;
+  min-width: 0;
+}
+.vs .vs-assets {
+  background: var(--bg);
+  min-height: 100%;
+  align-content: start;
+  border-right: 1px solid var(--border);
+}
+.vs h2,
+.vs p,
+.vs figure {
+  margin: 0;
+}
+.vs h2 {
+  font-size: 15px;
+  font-weight: 650;
+}
+.vs-row,
+.vs figcaption {
+  justify-content: space-between;
+}
+.vs a,
+.vs summary {
+  color: #286347;
+  font-size: 13px;
+}
+.vs a {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+.vs p,
+.vs small,
+.vs footer div {
+  font-size: 12px;
+  color: #5d6c64;
+}
+.vs-skus,
+.vs-files,
+.vs-pair,
+.vs-frames {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+}
+.vs-skus button {
+  padding: 5px 2px;
+}
+.vs figure {
+  background: #f0efe9;
+  border-radius: 14px;
+  padding: 14px 18px 10px;
+}
+.vs figure img {
+  width: 100%;
+  height: 145px;
+  display: block;
+  object-fit: contain;
+  margin: 0 auto 9px;
+  mix-blend-mode: multiply;
+}
+.vs figcaption {
+  font-size: 16px;
+}
+.vs figcaption span {
+  font-size: 14px;
+  color: #43624f;
+}
+.vs label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: #415047;
+}
+.vs input,
+.vs select,
+.vs textarea {
+  color: var(--text);
+  font: 14px/1.45 var(--font);
+  border: 1px solid #dde2dc;
+  background: white;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 9px;
+  min-width: 0;
+}
+.vs textarea {
+  resize: vertical;
+  min-height: 64px;
+}
+.vs :disabled {
+  opacity: 0.68;
+}
+.vs fieldset:disabled {
+  opacity: 1;
+}
+.vs fieldset:disabled :is(input, select, textarea) {
+  opacity: 1;
+  background: #f5f7f4;
+}
+.vs-pair {
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.vs-files {
+  grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
+  text-align: center;
+}
+.vs-files label {
+  position: relative;
+  cursor: pointer;
+  border: 1px dashed #a9b9ae;
+  padding: 6px;
+  border-radius: 9px;
+  align-items: center;
+  justify-content: center;
+  display: flex;
+}
+.vs-files input {
+  position: absolute;
+  inset: 0;
+  opacity: 0 !important;
+  cursor: pointer;
+}
+.vs-files label:focus-within {
+  outline: 2px solid var(--accent);
+}
+.vs-files img,
+.vs-files span {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  font-size: 24px;
+  color: var(--accent);
+}
+.vs-files button {
+  font-size: 12px;
+  min-height: 24px;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.vs-shot {
+  position: relative;
+  padding-left: 18px;
+  border-left: 2px solid #d6e8dd;
+  display: grid;
+  gap: 5px;
+}
+.vs-shot:before {
+  position: absolute;
+  left: -6px;
+  top: 5px;
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.vs-shot b {
+  color: #286347;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.vs-shot input:last-child:not(:only-of-type) {
+  background: #f5f7f4;
+}
+.vs details {
+  border-top: 1px solid var(--border);
+  margin: 16px 0 10px;
+  padding: 12px 0 0;
+}
+.vs summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.vs pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 13px/1.7 var(--font);
+  background: #f6f7f6;
+  padding: 12px;
+  border-radius: 9px;
+}
+.vs footer {
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.vs footer div {
+  margin-right: auto;
+  flex: 1;
+}
+.vs footer .vs-go {
+  background: var(--accent);
+  color: white;
+  min-height: 41px;
+  padding-inline: 20px;
+}
+.vs-review p {
+  margin: 8px 0;
+}
+.vs-frames {
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+.vs-frames button {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+  padding: 4px;
+  font-size: 11px;
+}
+.vs-frames img {
+  width: 100%;
+  height: 54px;
+  object-fit: contain;
+}
+.vs-focus {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0;
+}
+.vs-focus img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+}
+.vs-gridlines {
+  position: relative;
+}
+.vs-gridlines:after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #fff9 1px, transparent 1px), linear-gradient(#fff9 1px, transparent 1px);
+  background-size: 10% 10%;
+}
+.vs-review label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.vs-review input[type='checkbox'] {
+  width: auto;
+  accent-color: var(--accent);
+}
+.vs-checks {
+  flex-wrap: wrap;
+}
+.activity-steps small {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 400;
+}
+@media (max-width: 850px) {
+  .vs-scroll {
+    display: block;
+  }
+  .vs .vs-assets,
+  .vs-plan {
+    padding: 18px;
+  }
+  .vs .vs-assets {
+    min-height: auto;
+  }
+  .vs header,
+  .vs footer {
+    padding: 10px 16px;
+  }
+  .vs footer div {
+    flex-basis: 100%;
+  }
+  .vs footer button {
+    flex: 1;
+  }
+  .vs button {
+    min-height: 42px;
+  }
+  .vs input,
+  .vs select,
+  .vs textarea {
+    font-size: 16px;
+  }
+  .topbar .topbar-status {
+    display: none;
+  }
+}
+@media (max-width: 500px) {
+  .vs {
+    margin: 0;
+    width: 100%;
+    height: 100dvh;
+    border-radius: 0;
+  }
+  .vs-skus {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .vs header small {
+    display: none;
+  }
+  .vs footer .vs-go {
+    padding-inline: 5px;
+  }
+  .vs-entry {
+    padding: 6px;
+  }
+}
+.vs-tools {
+  flex-wrap: wrap;
+  margin: 8px 0;
+}

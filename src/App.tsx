@@ -4,6 +4,8 @@ import { Access, Admin, type User } from './Access';
 import { Outputs, removeMedia, storeMedia, type Artifact } from './Outputs';
 import { chatParts, explainFailure } from '../worker/outputs.js';
 import { detectMode } from './intent.js';
+import { Studio, type Production } from './Studio';
+import { ratios } from '../shared/studio.js';
 import { ActivityTrace, type ActivityPhase } from './ActivityTrace';
 
 type Mode = 'chat' | 'image' | 'video';
@@ -94,6 +96,7 @@ export default function App() {
   const [historyUserId, setHistoryUserId] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [studio,setStudio] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [selection, setMode] = useState<Selection>('auto');
@@ -175,22 +178,24 @@ export default function App() {
     catch (error) { updateMessage(id, reply.id, { error: true, content: controller.signal.aborted ? '已停止查询。' : (error as Error).message, phase: controller.signal.aborted ? 'paused' : 'failed', finishedAt:Date.now() }); }
     finally { if (abortRef.current === controller) { abortRef.current = null; setBusy(false); } }
   }
-  async function send(override?: string, overrideMode?: Mode, overrideHistory?: Message[], retryOptions?: Message) {
+  async function send(override?: string, overrideMode?: Mode, overrideHistory?: Message[], retryOptions?: Message, production?: Production) {
     const text = (override ?? input).trim();
     const chosenMode = overrideMode ?? mode;
     if (!text || busy || (abortRef.current && !abortRef.current.signal.aborted)) return;
     if (!user) return;
-    const id = activeId || crypto.randomUUID();
+    const id = production ? crypto.randomUUID() : activeId || crypto.randomUUID();
     const previous = overrideHistory ?? conversations.find(c => c.id === id)?.messages ?? [];
-    const options = chosenMode === 'chat' ? {} : { size:retryOptions?.size || ratio[chosenMode], duration:retryOptions?.duration || duration };
+    const options = chosenMode === 'chat' ? {} : { size:production?.size || retryOptions?.size || ratio[chosenMode], duration:production?.duration || retryOptions?.duration || duration };
     const userMessage: Message = { id: crypto.randomUUID(), role: 'user', content: text, kind:chosenMode === 'chat' ? undefined : chosenMode };
-    const reply: Message = { ...options, id: crypto.randomUUID(), role: 'assistant', content: '', phase:'connecting', startedAt:Date.now(), kind: chosenMode === 'chat' ? undefined : chosenMode, hasReference: chosenMode !== 'chat' && !!reference && !retryOptions };
+    const reply: Message = { ...options, id: crypto.randomUUID(), role: 'assistant', content: '', phase:'connecting', startedAt:Date.now(), kind: chosenMode === 'chat' ? undefined : chosenMode, hasReference: !!production || chosenMode !== 'chat' && !!reference && !retryOptions };
     setConversations(items => {
       const found = items.find(c => c.id === id);
       if (found) return items.map(c => c.id === id ? { ...c, updatedAt: Date.now(), messages: [...c.messages, userMessage, reply] } : c);
       return [{ id, title: text.slice(0, 28), updatedAt: Date.now(), messages: [userMessage, reply] }, ...items];
     });
-    setActiveId(id); setInput(''); setBusy(true); setReference(null);
+    setActiveId(id); setInput(''); setBusy(true);
+    if(production){setMode('auto');setDuration(5);setRatio({image:'1:1',video:'16:9'})}
+    setReference(null);
     const controller = new AbortController(); abortRef.current = controller;
     try {
       if (chosenMode === 'chat') {
@@ -203,13 +208,13 @@ export default function App() {
         const media = await storeMedia(result.media,user.id,setNotice);
         updateMessage(id,reply.id,{ content:result.text,media,phase:result.complete ? 'done' : 'paused',finishedAt:Date.now() });
       } else {
-        const reference_image = reference && !retryOptions ? await new Promise<string>((resolve, reject) => {
+        const reference_image = !production && reference && !retryOptions ? await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result));
           reader.onerror = () => reject(new Error('无法读取参考图。'));
           reader.readAsDataURL(reference);
         }) : undefined;
-        const body = { prompt: text, size: options.size, reference_image, ...(chosenMode === 'video' ? { duration:options.duration } : { async: true }) };
+        const body = production ?? { prompt: text, size: options.size, reference_image, ...(chosenMode === 'video' ? { duration:options.duration } : { async: true }) };
         const response = await fetch('/api/' + chosenMode, { method: 'POST', headers: authHeaders, body: JSON.stringify(body), signal: controller.signal });
         const task = await parseJson(response);
         updateMessage(id,reply.id,{phase:task.url || task.media?.length ? 'saving' : 'submitted'});
@@ -249,7 +254,7 @@ export default function App() {
       <div className="sidebar-bottom"><div className="storage-note"><span className="storage-dot"/>对话仅保存在此浏览器</div><button className="settings-link" onClick={() => user.role === 'admin' ? setAdminOpen(true) : void logout()}>{user.role === 'admin' ? <Settings2 size={18}/> : <LogOut size={18}/>}<span>{user.role === 'admin' ? '管理后台' : '退出登录'}</span></button></div>
     </aside>
     <div className="main-area">
-      <header className="topbar"><div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setMobileOpen(true)} aria-label="打开侧边栏"><Menu size={20}/></button>{!sidebarOpen && <button className="icon-button desktop-expand" onClick={() => setSidebarOpen(true)} title="展开侧边栏"><PanelLeftOpen size={20}/></button>}<span className="model-name">lvovl Ai</span></div><div className="topbar-right"><span className="topbar-status">{user.email}</span><button className="icon-button help-button" onClick={() => void logout()} title="退出登录"><LogOut size={19}/></button></div></header>
+      <header className="topbar"><div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setMobileOpen(true)} aria-label="打开侧边栏"><Menu size={20}/></button>{!sidebarOpen && <button className="icon-button desktop-expand" onClick={() => setSidebarOpen(true)} title="展开侧边栏"><PanelLeftOpen size={20}/></button>}<span className="model-name">lvovl Ai</span></div><div className="topbar-right"><button className="vs-entry" disabled={busy} onClick={()=>{if((input.trim()||reference)&&!confirm('工作室生成后将替换未发送的输入，继续？'))return;setShowMenu(false);setStudio(true)}}><Video size={16}/> 视频工作室</button><span className="topbar-status">{user.email}</span><button className="icon-button help-button" onClick={() => void logout()} title="退出登录"><LogOut size={19}/></button></div></header>
       <main className={`conversation ${active ? 'has-messages' : ''}`}>
         {!active ? <div className="welcome"><div className="welcome-icon"><Sparkles size={28} strokeWidth={1.8}/></div><div className="eyebrow">你的灵感伙伴</div><h1>让想法，继续生长。</h1><p>从一个问题开始，探索更多可能。</p><div className="suggestions">{suggestions.map(s => <button key={s.title} className="suggestion" onClick={() => { selectMode(s.mode || 'auto'); setInput(s.text); textareaRef.current?.focus(); }}><s.icon size={20} strokeWidth={1.7}/><span><strong>{s.title}</strong><small>{s.text}</small></span><ArrowUp className="suggestion-arrow" size={15}/></button>)}</div></div> : <div className="messages" aria-live="polite">{active.messages.map(m => <div key={m.id} className={`message-row ${m.role}`}><div className="message-body">{m.role === 'assistant' && <div className="assistant-avatar"><Sparkles size={15}/></div>}<div className={`message-content ${m.error ? 'error-message' : ''}`}>{m.role === 'user' ? <div className="user-bubble">{m.content}</div> : <div className="assistant-text">{m.phase && m.startedAt && <ActivityTrace key={m.id} kind={m.kind} phase={m.phase} progress={m.progress} startedAt={m.startedAt} finishedAt={m.finishedAt}/>}<Outputs userId={user.id} text={m.content} media={m.media ?? (m.url && m.kind ? [{kind:m.kind,url:m.url}] : [])}/>{m.content && !m.error && !busy && !m.kind && <button className="copy-button" onClick={() => copy(m.content,m.id)} title="复制回答">{copiedId === m.id ? <Check size={15}/> : <Copy size={15}/>}<span>{copiedId === m.id ? '已复制' : '复制'}</span></button>}{m.taskId && !busy && <button className="retry-button" onClick={() => void resume(active.id,m)}><RotateCcw size={14}/> 继续查询</button>}{m.error && m.hasReference && !m.taskId && <small>请重新选择参考图后提交。</small>}{m.error && !m.taskId && !m.hasReference && !busy && m.id === active.messages.at(-1)?.id && <button className="retry-button" onClick={retry}><RotateCcw size={14}/> {m.kind ? '重新生成' : '重试'}</button>}</div>}</div></div></div>)}<div ref={endRef}/></div>}
       </main>
@@ -265,7 +270,7 @@ export default function App() {
       }} onKeyDown={onKeyDown} rows={1} placeholder={mode === 'image' ? '描述你想生成的图片…' : mode === 'video' ? '描述你想生成的视频…' : '给 lvovl Ai 发送消息…'} aria-label="输入消息"/>{mode !== 'chat' && <div className="media-settings">
         {selection === 'auto' && <span className="intent-note" role="status">已识别为{mode === 'video' ? '视频' : '图片'} · <button type="button" onClick={()=>selectMode('chat')}>仅对话</button></span>}
         <label>比例 <select aria-label="画面比例" value={ratio[mode]} onChange={e => setRatio({ ...ratio, [mode]: e.target.value })}>
-          {(mode === 'image' ? ['1:1','16:9','9:16','4:3','3:4'] : ['16:9','9:16','1:1','21:9','4:3','3:4']).map(v => <option key={v}>{v}</option>)}
+          {(mode === 'image' ? ['1:1','16:9','9:16','4:3','3:4'] : ratios).map(v => <option key={v}>{v}</option>)}
         </select></label>
         {mode === 'video' && <label>时长 <select aria-label="视频时长" value={duration} onChange={e => setDuration(Number(e.target.value))}>
           {Array.from({ length: 27 }, (_, i) => <option key={i} value={i+4}>{i+4} 秒</option>)}
@@ -281,6 +286,10 @@ export default function App() {
         <button className={selection === 'auto' ? 'active' : ''} onClick={() => selectMode('auto')}><Sparkles size={17}/><span><strong>自动</strong><small>识别对话、图片和视频请求</small></span>{selection === 'auto' && <Check size={15}/>}</button>
         <button className={selection === 'chat' ? 'active' : ''} onClick={() => selectMode('chat')}><Sparkles size={17}/><span><strong>仅对话</strong><small>提问、写作与代码</small></span>{selection === 'chat' && <Check size={15}/>}</button><button className={selection === 'image' ? 'active' : ''} onClick={() => selectMode('image')}><ImageIcon size={17}/><span><strong>生成图片</strong><small>将想法变成画面</small></span>{selection === 'image' && <Check size={15}/>}</button><button className={selection === 'video' ? 'active' : ''} onClick={() => selectMode('video')}><Video size={17}/><span><strong>生成视频</strong><small>将描述变成短片</small></span>{selection === 'video' && <Check size={15}/>}</button></div>}</div><span className="tool-divider"/><span className="composer-hint">{mode === 'chat' ? (selection === 'auto' ? '自动识别图片与视频请求' : '支持连续对话') : reference ? '参考图将发送到生成服务' : '可添加参考图'}</span></div>{busy ? <button className="send-button" onClick={stop} title="停止等待" aria-label="停止等待"><Square size={15} fill="currentColor"/></button> : <button className="send-button" disabled={!input.trim()} onClick={() => void send()} title={mode === 'video' ? '提交视频任务' : mode === 'image' ? '提交图片任务' : '发送'} aria-label="发送" ><ArrowUp size={19}/></button>}</div></div><div className="disclaimer">lvovl Ai 可能会出错。重要信息请核实。<span className="separator">·</span><a href="https://app.devin.ai/sessions/44310c311b2340a89bb4c16a97e104dd" target="_blank" rel="noreferrer">提出建议 <ExternalLink size={11}/></a></div></div>
     </div>
+    {studio && <Studio key={user.id} userId={user.id} close={()=>setStudio(false)} submit={plan=>{
+      setStudio(false);
+      void send(plan.prompt,'video',[],undefined,plan);
+    }}/>}
     {notice && <div className="toast" role="status">{notice}</div>}
   </div>;
 }
