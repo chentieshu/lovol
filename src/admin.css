@@ -1,0 +1,207 @@
+.owner {
+  font-size: 14px;
+}
+.owner .admin-main {
+  padding-top: 32px;
+}
+.owner button:not(.access-submit),
+.owner select,
+.owner input[type='search'],
+.review-dialog textarea {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: white;
+  border: 1px solid #dbe5db;
+  border-radius: 9px;
+  color: #254836;
+  font: inherit;
+  min-height: 39px;
+  padding: 8px 12px;
+}
+.owner button:not(:disabled):hover {
+  border-color: #74a78b;
+}
+.owner button:disabled {
+  opacity: 0.5;
+}
+.owner button.op-primary,
+.owner nav button[aria-pressed='true'] {
+  background: #296b50;
+  color: white;
+  border-color: #296b50;
+}
+.owner nav,
+.op-row,
+.op-toolbar,
+.op-person {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.owner nav {
+  margin: 0 0 19px;
+}
+.owner nav button {
+  background: transparent;
+  border-color: transparent;
+  font-weight: 550;
+}
+.owner .admin-section {
+  min-width: 0;
+}
+.op-summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin: 20px 0 24px;
+}
+.owner .op-summary button {
+  display: grid;
+  justify-content: start;
+  text-align: left;
+  gap: 12px;
+  padding: 19px;
+  border-radius: 15px;
+}
+.owner .op-summary button:first-child {
+  background: #e0f0e5;
+  border-color: #cde6d4;
+}
+.op-summary small {
+  font-size: 13px;
+  color: #486654;
+}
+.op-summary strong {
+  font-size: 25px;
+  font-weight: 600;
+}
+.op-toolbar,
+.op-person {
+  justify-content: space-between;
+  gap: 14px;
+  padding-bottom: 18px;
+}
+.op-person {
+  border-top: 1px solid #e8efe8;
+  padding: 20px 0;
+  overflow-wrap: anywhere;
+}
+.op-person > div {
+  min-width: 0;
+}
+.op-person .admin-badge {
+  white-space: nowrap;
+  font-size: 12px;
+  display: inline-block;
+  margin-left: 4px;
+}
+.op-person .disabled {
+  color: #5e6165;
+  background: #eee;
+}
+.owner .admin-section p,
+.review-dialog p {
+  color: #566b5f;
+  line-height: 1.6;
+}
+.owner .admin-notice {
+  overflow-wrap: anywhere;
+}
+.owner [role='alert'] {
+  background: #fff1e9;
+  color: #8a3619;
+  padding: 10px;
+  border-radius: 8px;
+}
+.owner input[type='search'] {
+  width: 175px;
+  max-width: 100%;
+}
+.op-policy label,
+.review-dialog label {
+  display: block;
+  margin: 16px 0 6px;
+}
+.op-policy input,
+.review-dialog input {
+  accent-color: #296b50;
+  vertical-align: middle;
+}
+.op-policy button {
+  margin-top: 20px;
+}
+.review-dialog {
+  width: min(430px, 95vw);
+  padding: 24px;
+  color: #20372a;
+  border: 0;
+  border-radius: 18px;
+  overflow-wrap: anywhere;
+  box-shadow: 0 20px 75px #102a2333;
+}
+.review-dialog::backdrop {
+  background: #102a2366;
+  backdrop-filter: blur(4px);
+}
+.review-dialog h2 {
+  margin: 0 0 10px;
+  font-size: 20px;
+}
+.review-dialog fieldset {
+  border: 1px solid #dce7df;
+  border-radius: 9px;
+}
+.review-dialog fieldset label {
+  margin: 6px 0;
+}
+.review-dialog textarea {
+  resize: vertical;
+  width: 100%;
+  margin-top: 7px;
+  min-height: 76px;
+}
+.review-dialog .op-row {
+  justify-content: flex-end;
+}
+@media (max-width: 780px) {
+  .op-summary {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+  .owner .op-summary button {
+    padding: 13px;
+  }
+  .owner .admin-section {
+    padding: 15px;
+  }
+  .owner .admin-header {
+    padding: 0 11px;
+  }
+  .owner .admin-header strong {
+    font-size: 16px;
+  }
+  .owner button:not(.access-submit) {
+    padding: 8px 10px;
+    min-height: 43px;
+  }
+  .owner nav {
+    gap: 3px;
+  }
+  .owner input[type='search'] {
+    width: 100%;
+    font-size: 16px;
+  }
+  .op-person > div,
+  .op-toolbar .op-row {
+    width: 100%;
+  }
+  .op-person .admin-badge {
+    margin: 4px 0;
+  }
+  .op-summary small {
+    font-size: 12px;
+  }
+}

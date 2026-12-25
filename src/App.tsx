@@ -5,6 +5,7 @@ import { Outputs, removeMedia, storeMedia, type Artifact } from './Outputs';
 import { chatParts, explainFailure } from '../worker/outputs.js';
 import { detectMode } from './intent.js';
 import { Studio, type Production } from './Studio';
+import { hasAccess } from '../shared/access.js';
 import { ratios } from '../shared/studio.js';
 import { ActivityTrace, type ActivityPhase } from './ActivityTrace';
 
@@ -26,7 +27,7 @@ function readConversations(id: string): Conversation[] {
   } catch { return []; }
 }
 function errorMessage(status: number, data: unknown): string {
-  if (status === 401) return '登录状态已失效，请重新登录。';
+  if(status===401){window.dispatchEvent(new Event('session-check'));return '登录状态已失效，请重新登录。'}
   if (data && typeof data === 'object' && 'error' in data) {
     const error = (data as { error: unknown }).error;
     if (typeof error === 'string') return error;
@@ -97,7 +98,15 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [studio,setStudio] = useState(false);
-  const [adminOpen, setAdminOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(()=>['/admin','/admin/'].includes(location.pathname));
+  function navigateAdmin(open:boolean){
+    history.replaceState(null,'',open?'/admin':'/');
+    setAdminOpen(open);
+    setMobileOpen(false);
+  }
+  useEffect(()=>{
+    if(user&&user.role!=='admin'&&adminOpen)navigateAdmin(false);
+  },[user,adminOpen]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [selection, setMode] = useState<Selection>('auto');
   const [ratio, setRatio] = useState({ image: '1:1', video: '16:9' });
@@ -115,6 +124,32 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const allowed=(kind:Mode)=>user?.role==='admin'||hasAccess(user?.access??0,kind);
+  useEffect(()=>{
+    if(!user)return;
+    let live=true,checking=false;
+    async function check(){
+      if(checking||document.hidden)return;
+      checking=true;
+      try{
+        const response=await fetch('/api/auth/me',{cache:'no-store'});
+        if(!response.ok)return;
+        const {user:next}=await response.json();
+        if(!live)return;
+        if(next?.id!==user?.id){
+          abortRef.current?.abort();setBusy(false);navigateAdmin(false);setStudio(false);setReference(null);
+          setInput('');setConversations([]);setUser(null);
+          if(next)window.location.reload();
+        }else if(next.access!==user?.access||next.role!==user?.role){
+          setUser(next);if(!hasAccess(next.access,'video'))setStudio(false);
+        }
+      }catch{/* Transient network errors do not revoke credentials. */}
+      finally{checking=false}
+    }
+    const timer=setInterval(check,60000);
+    window.addEventListener('session-check',check);document.addEventListener('visibilitychange',check);
+    return()=>{live=false;clearInterval(timer);window.removeEventListener('session-check',check);document.removeEventListener('visibilitychange',check)}
+  },[user]);
   const active = conversations.find(c => c.id === activeId);
   useEffect(() => { sessionStorage.removeItem('muse-chat-key'); fetch('/api/auth/me').then(r => r.json()).then(d => setUser(d.user || null)).catch(() => {}).finally(() => setLoading(false)); }, []);
   useEffect(() => { setConversations(user ? readConversations(user.id) : []); setHistoryUserId(user?.id || null); setActiveId(null); }, [user?.id]);
@@ -130,7 +165,13 @@ export default function App() {
   function renameConversation(id: string, title: string) { const name = window.prompt('重命名对话', title)?.trim(); if (name) setConversations(items => items.map(c => c.id === id ? { ...c, title: name.slice(0, 60) } : c)); setMenuId(null); }
   function selectConversation(id: string) { setReference(null); if (busy) abortRef.current?.abort(); setBusy(false); setActiveId(id); setInput(''); setMode('auto'); setDuration(5); setRatio({image:'1:1', video:'16:9'}); setMobileOpen(false); setMenuId(null); }
   function selectMode(next: Selection) { if (mode !== next) setReference(null); setMode(next); setShowMenu(false); textareaRef.current?.focus(); }
-  async function logout() { setReference(null); abortRef.current?.abort(); await fetch('/api/auth/logout', { method: 'POST' }); setUser(null); setAdminOpen(false); }
+  async function logout() {
+    try{
+      const r=await fetch('/api/auth/logout',{method:'POST'});
+      if(!r.ok)throw Error();
+      startNew();setUser(null);navigateAdmin(false);setStudio(false);
+    }catch{window.alert('退出失败，请检查网络后重试。')}
+  }
   function stop() { abortRef.current?.abort(); setBusy(false); }
 
   async function finishMedia(id: string, reply: Message, task: {media?:Artifact[];url?:string}) {
@@ -183,6 +224,7 @@ export default function App() {
     const chosenMode = overrideMode ?? mode;
     if (!text || busy || (abortRef.current && !abortRef.current.signal.aborted)) return;
     if (!user) return;
+    if(!allowed(chosenMode)){setNotice('该功能未获授权，请联系总管理员。');return}
     const id = production ? crypto.randomUUID() : activeId || crypto.randomUUID();
     const previous = overrideHistory ?? conversations.find(c => c.id === id)?.messages ?? [];
     const options = chosenMode === 'chat' ? {} : { size:production?.size || retryOptions?.size || ratio[chosenMode], duration:production?.duration || retryOptions?.duration || duration };
@@ -229,7 +271,8 @@ export default function App() {
   }
   async function copy(text: string, id: string) { try { await navigator.clipboard.writeText(text); setCopiedId(id); setTimeout(() => setCopiedId(null), 2000); } catch { setNotice('复制失败，请检查浏览器剪贴板权限。'); } }
   function retry() {
-    if (!active || busy) return;
+    if(!active||busy)return;
+    if(!allowed(active.messages.at(-1)?.kind||'chat')){setNotice('该功能未获授权。');return}
     const last = active.messages.at(-1);
     const user = active.messages.at(-2);
     if (!last?.error || user?.role !== 'user') return;
@@ -242,7 +285,7 @@ export default function App() {
 
   if (loading) return <div className="access-page">正在载入 lvovl Ai…</div>;
   if (!user) return <Access onLogin={setUser}/>;
-  if (adminOpen && user.role === 'admin') return <Admin onClose={() => setAdminOpen(false)} onLogout={() => void logout()}/>;
+  if (adminOpen && user.role === 'admin') return <Admin onClose={() => navigateAdmin(false)} onLogout={() => void logout()}/>;
   return <div className="app-shell">
     {mobileOpen && <button className="mobile-backdrop" aria-label="关闭侧边栏" onClick={() => setMobileOpen(false)} />}
     <aside className={`sidebar ${sidebarOpen ? '' : 'collapsed'} ${mobileOpen ? 'mobile-open' : ''}`}>
@@ -251,14 +294,14 @@ export default function App() {
       <div className="sidebar-scroll"><div className="nav-label">最近的对话</div>
         {conversations.length === 0 ? <div className="empty-history">你的对话会显示在这里</div> : [...conversations].sort((a,b) => b.updatedAt-a.updatedAt).map(c => <div key={c.id} className={`history-item ${activeId === c.id ? 'selected' : ''}`}><button className="history-link" onClick={() => selectConversation(c.id)} title={c.title}><MessageSquare size={16}/><span>{c.title}</span></button><button className="history-more" onClick={() => setMenuId(menuId === c.id ? null : c.id)} aria-label={`管理 ${c.title}`} aria-expanded={menuId === c.id}><MoreHorizontal size={17}/></button>{menuId === c.id && <div className="history-menu"><button onClick={() => renameConversation(c.id,c.title)}>重命名</button><button className="danger" onClick={() => removeConversation(c.id)}>删除对话</button></div>}</div>)}
       </div>
-      <div className="sidebar-bottom"><div className="storage-note"><span className="storage-dot"/>对话仅保存在此浏览器</div><button className="settings-link" onClick={() => user.role === 'admin' ? setAdminOpen(true) : void logout()}>{user.role === 'admin' ? <Settings2 size={18}/> : <LogOut size={18}/>}<span>{user.role === 'admin' ? '管理后台' : '退出登录'}</span></button></div>
+      <div className="sidebar-bottom"><div className="storage-note"><span className="storage-dot"/>对话仅保存在此浏览器</div><button className="settings-link" onClick={() => user.role === 'admin' ? navigateAdmin(true) : void logout()}>{user.role === 'admin' ? <Settings2 size={18}/> : <LogOut size={18}/>}<span>{user.role === 'admin' ? '管理后台' : '退出登录'}</span></button></div>
     </aside>
     <div className="main-area">
-      <header className="topbar"><div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setMobileOpen(true)} aria-label="打开侧边栏"><Menu size={20}/></button>{!sidebarOpen && <button className="icon-button desktop-expand" onClick={() => setSidebarOpen(true)} title="展开侧边栏"><PanelLeftOpen size={20}/></button>}<span className="model-name">lvovl Ai</span></div><div className="topbar-right"><button className="vs-entry" disabled={busy} onClick={()=>{if((input.trim()||reference)&&!confirm('工作室生成后将替换未发送的输入，继续？'))return;setShowMenu(false);setStudio(true)}}><Video size={16}/> 视频工作室</button><span className="topbar-status">{user.email}</span><button className="icon-button help-button" onClick={() => void logout()} title="退出登录"><LogOut size={19}/></button></div></header>
+      <header className="topbar"><div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setMobileOpen(true)} aria-label="打开侧边栏"><Menu size={20}/></button>{!sidebarOpen && <button className="icon-button desktop-expand" onClick={() => setSidebarOpen(true)} title="展开侧边栏"><PanelLeftOpen size={20}/></button>}<span className="model-name">lvovl Ai</span></div><div className="topbar-right">{allowed('video')&&<button className="vs-entry" disabled={busy} onClick={()=>{if((input.trim()||reference)&&!confirm('工作室生成后将替换未发送的输入，继续？'))return;setShowMenu(false);setStudio(true)}}><Video size={16}/> 视频工作室</button>}<span className="topbar-status">{user.email}</span><button className="icon-button help-button" onClick={() => void logout()} title="退出登录"><LogOut size={19}/></button></div></header>
       <main className={`conversation ${active ? 'has-messages' : ''}`}>
         {!active ? <div className="welcome"><div className="welcome-icon"><Sparkles size={28} strokeWidth={1.8}/></div><div className="eyebrow">你的灵感伙伴</div><h1>让想法，继续生长。</h1><p>从一个问题开始，探索更多可能。</p><div className="suggestions">{suggestions.map(s => <button key={s.title} className="suggestion" onClick={() => { selectMode(s.mode || 'auto'); setInput(s.text); textareaRef.current?.focus(); }}><s.icon size={20} strokeWidth={1.7}/><span><strong>{s.title}</strong><small>{s.text}</small></span><ArrowUp className="suggestion-arrow" size={15}/></button>)}</div></div> : <div className="messages" aria-live="polite">{active.messages.map(m => <div key={m.id} className={`message-row ${m.role}`}><div className="message-body">{m.role === 'assistant' && <div className="assistant-avatar"><Sparkles size={15}/></div>}<div className={`message-content ${m.error ? 'error-message' : ''}`}>{m.role === 'user' ? <div className="user-bubble">{m.content}</div> : <div className="assistant-text">{m.phase && m.startedAt && <ActivityTrace key={m.id} kind={m.kind} phase={m.phase} progress={m.progress} startedAt={m.startedAt} finishedAt={m.finishedAt}/>}<Outputs userId={user.id} text={m.content} media={m.media ?? (m.url && m.kind ? [{kind:m.kind,url:m.url}] : [])}/>{m.content && !m.error && !busy && !m.kind && <button className="copy-button" onClick={() => copy(m.content,m.id)} title="复制回答">{copiedId === m.id ? <Check size={15}/> : <Copy size={15}/>}<span>{copiedId === m.id ? '已复制' : '复制'}</span></button>}{m.taskId && !busy && <button className="retry-button" onClick={() => void resume(active.id,m)}><RotateCcw size={14}/> 继续查询</button>}{m.error && m.hasReference && !m.taskId && <small>请重新选择参考图后提交。</small>}{m.error && !m.taskId && !m.hasReference && !busy && m.id === active.messages.at(-1)?.id && <button className="retry-button" onClick={retry}><RotateCcw size={14}/> {m.kind ? '重新生成' : '重试'}</button>}</div>}</div></div></div>)}<div ref={endRef}/></div>}
       </main>
-      <div className="composer-wrap"><div className="composer"><textarea ref={textareaRef} value={input} maxLength={4000} onChange={e => {
+      <div className="composer-wrap">{!allowed(mode)&&<p className="intent-note" role="status">当前模式未授权，请切换创作模式或联系总管理员。</p>}<div className="composer"><textarea ref={textareaRef} value={input} maxLength={4000} onChange={e => {
         const next = e.target.value;
         setInput(next);
         if (selection === 'auto' && detectMode(next) === 'video') {
@@ -284,7 +327,7 @@ export default function App() {
           }}/></label>}
       </div>}<div className="composer-toolbar"><div className="composer-tools"><div className="mode-holder"><button className="mode-button" onClick={() => setShowMenu(!showMenu)} aria-expanded={showMenu}>{mode === 'chat' ? <Sparkles size={16}/> : mode === 'image' ? <ImageIcon size={16}/> : <Video size={16}/>}<span>{selection === 'auto' && mode === 'chat' ? '自动' : mode === 'chat' ? '仅对话' : mode === 'image' ? '生成图片' : '生成视频'}</span><ChevronDown size={14}/></button>{showMenu && <div className="mode-menu">
         <button className={selection === 'auto' ? 'active' : ''} onClick={() => selectMode('auto')}><Sparkles size={17}/><span><strong>自动</strong><small>识别对话、图片和视频请求</small></span>{selection === 'auto' && <Check size={15}/>}</button>
-        <button className={selection === 'chat' ? 'active' : ''} onClick={() => selectMode('chat')}><Sparkles size={17}/><span><strong>仅对话</strong><small>提问、写作与代码</small></span>{selection === 'chat' && <Check size={15}/>}</button><button className={selection === 'image' ? 'active' : ''} onClick={() => selectMode('image')}><ImageIcon size={17}/><span><strong>生成图片</strong><small>将想法变成画面</small></span>{selection === 'image' && <Check size={15}/>}</button><button className={selection === 'video' ? 'active' : ''} onClick={() => selectMode('video')}><Video size={17}/><span><strong>生成视频</strong><small>将描述变成短片</small></span>{selection === 'video' && <Check size={15}/>}</button></div>}</div><span className="tool-divider"/><span className="composer-hint">{mode === 'chat' ? (selection === 'auto' ? '自动识别图片与视频请求' : '支持连续对话') : reference ? '参考图将发送到生成服务' : '可添加参考图'}</span></div>{busy ? <button className="send-button" onClick={stop} title="停止等待" aria-label="停止等待"><Square size={15} fill="currentColor"/></button> : <button className="send-button" disabled={!input.trim()} onClick={() => void send()} title={mode === 'video' ? '提交视频任务' : mode === 'image' ? '提交图片任务' : '发送'} aria-label="发送" ><ArrowUp size={19}/></button>}</div></div><div className="disclaimer">lvovl Ai 可能会出错。重要信息请核实。<span className="separator">·</span><a href="https://app.devin.ai/sessions/44310c311b2340a89bb4c16a97e104dd" target="_blank" rel="noreferrer">提出建议 <ExternalLink size={11}/></a></div></div>
+        <button disabled={!allowed('chat')} className={selection === 'chat' ? 'active' : ''} onClick={() => selectMode('chat')}><Sparkles size={17}/><span><strong>仅对话</strong><small>提问、写作与代码</small></span>{selection === 'chat' && <Check size={15}/>}</button><button disabled={!allowed('image')} className={selection === 'image' ? 'active' : ''} onClick={() => selectMode('image')}><ImageIcon size={17}/><span><strong>生成图片</strong><small>将想法变成画面</small></span>{selection === 'image' && <Check size={15}/>}</button><button disabled={!allowed('video')} className={selection === 'video' ? 'active' : ''} onClick={() => selectMode('video')}><Video size={17}/><span><strong>生成视频</strong><small>将描述变成短片</small></span>{selection === 'video' && <Check size={15}/>}</button></div>}</div><span className="tool-divider"/><span className="composer-hint">{mode === 'chat' ? (selection === 'auto' ? '自动识别图片与视频请求' : '支持连续对话') : reference ? '参考图将发送到生成服务' : '可添加参考图'}</span></div>{busy ? <button className="send-button" onClick={stop} title="停止等待" aria-label="停止等待"><Square size={15} fill="currentColor"/></button> : <button className="send-button" disabled={!input.trim()||!allowed(mode)} onClick={() => void send()} title={mode === 'video' ? '提交视频任务' : mode === 'image' ? '提交图片任务' : '发送'} aria-label="发送" ><ArrowUp size={19}/></button>}</div></div><div className="disclaimer">lvovl Ai 可能会出错。重要信息请核实。<span className="separator">·</span><a href="https://app.devin.ai/sessions/44310c311b2340a89bb4c16a97e104dd" target="_blank" rel="noreferrer">提出建议 <ExternalLink size={11}/></a></div></div>
     </div>
     {studio && <Studio key={user.id} userId={user.id} close={()=>setStudio(false)} submit={plan=>{
       setStudio(false);

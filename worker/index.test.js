@@ -41,7 +41,7 @@ test('admin saves an OpenAI base URL and chat uses exactly one /v1', async t => 
   const env = {
     ADMIN_EMAIL: admin.email,
     DATA_KEY: btoa('x'.repeat(32)),
-    DB: { prepare(sql) {
+    DB: { batch: statements => Promise.all(statements.map(s=>s.run())), prepare(sql) {
       return {
         bind(...args) { this.args = args; return this; },
         async first() { return sql.includes('FROM sessions') ? admin : settings; },
