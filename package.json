@@ -1,14 +1,13 @@
 {
-  "name": "muse-chat",
+  "name": "lvovl-ai",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
-    "dev:api": "node server/index.js",
+    "dev": "wrangler dev --port 8787",
     "build": "tsc -b && vite build",
-    "start": "node server/index.js",
-    "test": "node --test server/*.test.js"
+    "test": "node --test server/*.test.js worker/*.test.js",
+    "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
     "@devin/ds-kit": "file:vendor/devin-ds-kit.tgz",
@@ -25,6 +24,7 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "~5.7.3",
-    "vite": "^6.0.5"
+    "vite": "^6.0.5",
+    "wrangler": "^4.177.0"
   }
 }

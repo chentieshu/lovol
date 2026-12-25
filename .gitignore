@@ -3,3 +3,6 @@ dist/
 .env
 *.log
 *.tsbuildinfo
+.wrangler/
+.dev.vars*
+worker-configuration.d.ts
