@@ -3,7 +3,8 @@ import { ratios } from '../shared/studio.js';
 import { chatParts, collectMedia, explainFailure, safeMediaPath } from './outputs.js';
 export { safeMediaPath };
 
-const SESSION_AGE = 7 * 24 * 60 * 60;
+import { management, owner, audit } from './management.js';
+import { hasAccess } from '../shared/access.js';
 const encoder = new TextEncoder();
 const json = (body, status = 200, headers = {}) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
 const fail = (message, status = 400) => json({ error: message }, status);
@@ -44,7 +45,9 @@ async function bodyOf(request, limit = 32000) {
   if (Number(request.headers.get('Content-Length')) > limit * 4) throw new Error('请求过长。');
   const text = await request.text();
   if (text.length > limit) throw new Error('请求过长。');
-  return JSON.parse(text);
+  const value=JSON.parse(text);
+  if(!value||typeof value!=='object'||Array.isArray(value)) throw new SyntaxError();
+  return value;
 }
 function originAllowed(request) {
   const origin = request.headers.get('Origin');
@@ -59,13 +62,14 @@ async function rateLimit(env, key, max, seconds) {
   const row = await env.DB.prepare('SELECT count FROM rate_limits WHERE key=?').bind(key).first();
   return row.count <= max;
 }
-function publicUser(row) { return { id: row.id, email: row.email, role: row.role, status: row.status }; }
+function publicUser(row) { return { id: row.id, email: row.email, role: row.role, status: row.status, access:row.access_mask }; }
 async function currentUser(request, env) {
   const token = request.headers.get('Cookie')?.match(/(?:^|;\s*)lvovl_session=([a-f0-9]{64})(?:;|$)/)?.[1];
   if (!token) return null;
-  const row = await env.DB.prepare(`SELECT u.id,u.email,u.role,u.status FROM sessions s
-    JOIN users u ON s.user_id=u.id WHERE s.token_hash=? AND s.expires_at>? AND u.status='approved'`)
+  const row = await env.DB.prepare(`SELECT u.id,u.email,u.role,u.status,u.access_mask FROM sessions s
+    JOIN users u ON s.user_id=u.id WHERE s.token_hash=? AND s.expires_at>? AND u.status='approved' AND u.disabled=0`)
     .bind(await digest(token), now()).first();
+  if (row?.role==='admin' && !owner(row,env)) return null;
   return row || null;
 }
 async function sendCode(env, email, code, purpose) {
@@ -76,14 +80,15 @@ async function requestCode(request, env, purpose) {
   const email = normalizeEmail(data.email);
   if (!email) return fail('请输入有效的邮箱地址。');
   if (purpose === 'register' && email === env.ADMIN_EMAIL.toLowerCase()) return fail('管理员请使用登录入口。');
+  if (purpose==='register' && !(await env.DB.prepare('SELECT registration FROM access_policy WHERE id=1').first())?.registration) return fail('申请入口已暂停，已批准用户可继续登录。',403);
   const ip = request.headers.get('CF-Connecting-IP') || 'local';
   const [ipAllowed, emailAllowed] = await Promise.all([
     rateLimit(env, `ip:${purpose}:${ip}`, 15, 3600),
     rateLimit(env, `email:${purpose}:${email}`, 5, 3600),
   ]);
   if (!ipAllowed || !emailAllowed) return fail('请求过于频繁，请稍后再试。', 429);
-  const user = await env.DB.prepare('SELECT status FROM users WHERE email=?').bind(email).first();
-  if (purpose === 'register' && user || purpose === 'login' && email !== env.ADMIN_EMAIL.toLowerCase() && user?.status !== 'approved') {
+  const user = await env.DB.prepare('SELECT status,disabled FROM users WHERE email=?').bind(email).first();
+  if (purpose === 'register' && user || purpose === 'login' && email !== env.ADMIN_EMAIL.toLowerCase() && (user?.status !== 'approved'||user?.disabled)) {
     return json({ message: '如果邮箱符合条件，验证码将发送至邮箱。' });
   }
   if (!env.EMAIL || !env.DATA_KEY) return fail('邮件服务尚未配置，请稍后再试。', 503);
@@ -95,7 +100,7 @@ async function requestCode(request, env, purpose) {
   try { await sendCode(env, email, code, purpose); }
   catch (error) {
     console.error(JSON.stringify({ event: 'email_send_failed', code: error?.code || 'unknown' }));
-    await env.DB.prepare('DELETE FROM challenges WHERE email=? AND purpose=?').bind(email, purpose).run();
+    await env.DB.prepare('DELETE FROM challenges WHERE email=? AND purpose=? AND code_hash=?').bind(email, purpose, hash).run();
     return fail('邮件发送失败，请稍后重试。', 503);
   }
   return json({ message: '如果邮箱符合条件，验证码将发送至邮箱。' });
@@ -106,25 +111,40 @@ async function verifyCode(request, env, ctx) {
   const purpose = data.purpose;
   const code = data.code;
   if (!email || !['register', 'login'].includes(purpose) || typeof code !== 'string' || !/^\d{6}$/.test(code)) return fail('验证码无效。');
-  const challenge = await env.DB.prepare('SELECT code_hash,expires_at,attempts FROM challenges WHERE email=? AND purpose=?').bind(email, purpose).first();
-  if (!challenge || challenge.expires_at <= now() || challenge.attempts >= 5) return fail('验证码无效或已过期。', 401);
-  await env.DB.prepare('UPDATE challenges SET attempts=attempts+1 WHERE email=? AND purpose=?').bind(email, purpose).run();
-  if (!await verifyOtp(env, email, purpose, code, challenge.code_hash)) return fail('验证码无效或已过期。', 401);
-  await env.DB.prepare('DELETE FROM challenges WHERE email=? AND purpose=? AND code_hash=?').bind(email, purpose, challenge.code_hash).run();
+  const snapshot=await env.DB.prepare('SELECT id,revision FROM users WHERE email=?').bind(email).first();
+  const challenge=await env.DB.prepare(`UPDATE challenges SET attempts=attempts+1
+    WHERE email=? AND purpose=? AND expires_at>? AND attempts<5 RETURNING code_hash`).bind(email,purpose,now()).first();
+  if (!challenge || !await verifyOtp(env,email,purpose,code,challenge.code_hash)) return fail('验证码无效或已过期。',401);
+  const consumed=await env.DB.prepare('DELETE FROM challenges WHERE email=? AND purpose=? AND code_hash=? AND expires_at>?')
+    .bind(email,purpose,challenge.code_hash,now()).run();
+  if(consumed.meta.changes!==1) return fail('验证码已失效，请重新申请。',401);
   if (purpose === 'register') {
     if (email === env.ADMIN_EMAIL.toLowerCase()) return fail('管理员请使用登录入口。');
-    await env.DB.prepare(`INSERT OR IGNORE INTO users(id,email,role,status,created_at) VALUES(?,?,'user','pending',?)`).bind(crypto.randomUUID(), email, now()).run();
+    const inserted=await env.DB.prepare(`INSERT OR IGNORE INTO users(id,email,role,status,created_at)
+      SELECT ?,?,'user','pending',? FROM access_policy WHERE id=1 AND registration=1`).bind(crypto.randomUUID(), email, now()).run();
+    if (!inserted.meta.changes) return fail('申请入口已暂停或账号已经存在。',409);
     if (env.EMAIL) ctx.waitUntil(env.EMAIL.send({ to: env.ADMIN_EMAIL, from: env.EMAIL_FROM, subject: 'lvovl Ai 新用户待审核', text: `有新用户申请：${email}\n请登录管理后台审批。` }).catch(error => console.error(JSON.stringify({ event: 'admin_notice_failed', code: error?.code || 'unknown' }))));
-    return json({ status: 'pending', message: '注册申请已提交，等待管理员批准后才能登录。' });
+    return json({ status: 'pending', message: '注册申请已提交，等待总管理员批准后才能登录。' });
   }
   if (email === env.ADMIN_EMAIL.toLowerCase()) {
     await env.DB.prepare(`INSERT OR IGNORE INTO users(id,email,role,status,created_at,approved_at) VALUES(?,?,'admin','approved',?,?)`).bind(crypto.randomUUID(), email, now(), now()).run();
   }
-  const user = await env.DB.prepare('SELECT id,email,role,status FROM users WHERE email=?').bind(email).first();
-  if (!user || user.status !== 'approved') return fail('该账户尚未获得登录许可。', 403);
-  const token = toHex(crypto.getRandomValues(new Uint8Array(32)));
-  await env.DB.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)').bind(await digest(token), user.id, now() + SESSION_AGE).run();
-  return json({ user: publicUser(user) }, 200, { 'Set-Cookie': `lvovl_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_AGE}` });
+  const user = await env.DB.prepare('SELECT id,email,role,status,disabled,access_mask,revision FROM users WHERE email=?').bind(email).first();
+  if (!user || user.status!=='approved' || user.disabled || (user.role==='admin' && !owner(user,env))
+      || (!owner(user,env) && (snapshot?.id!==user.id||snapshot?.revision!==user.revision))) return fail('该账户尚未获得登录许可。',403);
+  const token=toHex(crypto.getRandomValues(new Uint8Array(32)));
+  const policy=await env.DB.prepare('SELECT session_days FROM access_policy WHERE id=1').first();
+  const age=86400*(owner(user,env)?7:policy.session_days);
+  const timestamp=now();
+  const [session]=await env.DB.batch([
+    env.DB.prepare(`INSERT INTO sessions(token_hash,user_id,expires_at) SELECT ?,id,? FROM users
+       WHERE id=? AND status='approved' AND disabled=0 AND revision=?`).bind(await digest(token),timestamp+age,user.id,user.revision),
+    env.DB.prepare("UPDATE users SET last_login=? WHERE id=? AND revision=? AND status='approved' AND disabled=0").bind(timestamp,user.id,user.revision),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id=? AND expires_at<=?').bind(user.id,timestamp)
+  ]);
+  if(!session.meta.changes) return fail('登录许可已变更，请重新申请验证码。',403);
+  return json({user:publicUser(user)},200,{'Set-Cookie':`lvovl_session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${age}`});
+
 }
 async function authRoute(request, env, ctx, path) {
   if (request.method === 'POST' && path === '/api/auth/register') return requestCode(request, env, 'register');
@@ -139,40 +159,9 @@ async function authRoute(request, env, ctx, path) {
   }
   return fail('找不到接口。', 404);
 }
-async function adminRoute(request, env, ctx, path) {
-  const cursorValue = new URL(request.url).searchParams.get('cursor') || '0';
-  if (!/^\d{1,8}$/.test(cursorValue)) return fail('无效的分页参数。');
-  const cursor = Number(cursorValue);
+async function adminRoute(request, env, actor, path) {
   if (path === '/api/admin/diagnostics' && request.method === 'POST') return diagnostics(env);
-  if (path === '/api/admin/users' && request.method === 'GET') {
-    const { results } = await env.DB.prepare(`SELECT u.id,u.email,u.role,u.status,u.created_at,
-      COALESCE(COUNT(e.id),0) AS requests, COALESCE(SUM(e.request_chars),0) AS input_chars,
-      COALESCE(SUM(e.response_chars),0) AS output_chars,
-      COALESCE(SUM(e.input_tokens),0) AS input_tokens, COALESCE(SUM(e.output_tokens),0) AS output_tokens
-      FROM users u LEFT JOIN usage_events e ON e.user_id=u.id GROUP BY u.id ORDER BY u.created_at DESC,u.id LIMIT 200 OFFSET ?`).bind(cursor).all();
-    return json({ users: results, nextCursor: results.length === 200 ? cursor + 200 : null });
-  }
-  const match = path.match(/^\/api\/admin\/users\/([a-f0-9-]{36})$/);
-  if (match && request.method === 'PATCH') {
-    const data = await bodyOf(request);
-    if (!['approved', 'rejected'].includes(data.status)) return fail('无效的审批结果。');
-    const user = await env.DB.prepare('SELECT email,role FROM users WHERE id=?').bind(match[1]).first();
-    if (!user || user.role === 'admin' || user.email === env.ADMIN_EMAIL.toLowerCase()) return fail('不能修改该账户。', 403);
-    await env.DB.prepare('UPDATE users SET status=?,approved_at=? WHERE id=?').bind(data.status, data.status === 'approved' ? now() : null, match[1]).run();
-    if (data.status === 'rejected') await env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(match[1]).run();
-    if (env.EMAIL) ctx.waitUntil(env.EMAIL.send({ to: user.email, from: env.EMAIL_FROM, subject: `lvovl Ai 申请${data.status === 'approved' ? '已批准' : '未通过'}`, text: data.status === 'approved' ? '你的申请已获批准，现在可以使用邮箱验证码登录 lvovl Ai。' : '你的 lvovl Ai 申请未通过审核。如有疑问，请联系管理员。' }).catch(error => console.error(JSON.stringify({ event: 'approval_notice_failed', code: error?.code || 'unknown' }))));
-    return json({ ok: true });
-  }
-  if (path === '/api/admin/usage' && request.method === 'GET') {
-    const { results } = await env.DB.prepare(`SELECT u.email,e.kind,DATE(e.created_at,'unixepoch') AS day,COUNT(*) AS requests,
-      SUM(CASE WHEN e.status >= 400 THEN 1 ELSE 0 END) AS failures,
-      SUM(e.request_chars) AS input_chars,SUM(e.response_chars) AS output_chars,
-      SUM(COALESCE(e.input_tokens,0)) AS input_tokens,SUM(COALESCE(e.output_tokens,0)) AS output_tokens
-      FROM usage_events e JOIN users u ON u.id=e.user_id WHERE e.created_at>?
-      GROUP BY u.id,e.kind,day ORDER BY day DESC,u.email,e.kind LIMIT 200 OFFSET ?`)
-      .bind(now() - 30 * 86400, cursor).all();
-    return json({ usage: results, nextCursor: results.length === 200 ? cursor + 200 : null });
-  }
+  if(path!=='/api/admin/settings')return management({request,env,path,actor,bodyOf,json,fail,now});
   if (path === '/api/admin/settings' && request.method === 'GET') {
     const settings = await env.DB.prepare('SELECT base_url,encrypted_key,updated_at FROM app_settings WHERE id=1').first();
     return json({ baseUrl: settings?.base_url ? settings.base_url + '/v1' : '', hasKey: !!settings?.encrypted_key, updatedAt: settings?.updated_at || null });
@@ -194,9 +183,9 @@ async function adminRoute(request, env, ctx, path) {
       return fail('首次配置或更换接口域名时，请填写 API Key。');
     }
     const sealed = data.clearKey ? '' : key ? await encrypt(env, key) : existing.encrypted_key;
-    await env.DB.prepare(`INSERT INTO app_settings(id,base_url,encrypted_key,updated_at) VALUES(1,?,?,?)
+    await env.DB.batch([env.DB.prepare(`INSERT INTO app_settings(id,base_url,encrypted_key,updated_at) VALUES(1,?,?,?)
       ON CONFLICT(id) DO UPDATE SET base_url=excluded.base_url,encrypted_key=excluded.encrypted_key,updated_at=excluded.updated_at`)
-      .bind(url.origin, sealed, now()).run();
+      .bind(url.origin, sealed, now()),audit(env.DB,actor.email,'上游接口','settings',data.clearKey?'清除密钥':key?'更新接口及密钥':'保存接口配置',now())]);
     return json({ ok: true, baseUrl: url.origin + '/v1', hasKey: !!sealed });
   }
   return fail('找不到接口。', 404);
@@ -505,8 +494,10 @@ export default {
       if (path.startsWith('/api/auth/')) return await authRoute(request, env, ctx, path);
       const user = await currentUser(request, env);
       if (!user) return fail('请先登录已获批准的账户。', 401);
+      const capability=path.match(/^\/api\/(chat|image|video|catalog)(?:\/|$)/)?.[1];
+      if(capability && !owner(user,env) && !hasAccess(user.access_mask,capability==='catalog'?'video':capability)) return fail('此功能未获授权，请联系总管理员。',403);
       if (path.startsWith('/api/catalog/') && request.method === 'GET') return await productImage(path.slice('/api/catalog/'.length));
-      if (path.startsWith('/api/admin/')) return user.role === 'admin' && user.email === env.ADMIN_EMAIL.toLowerCase() ? await adminRoute(request, env, ctx, path) : fail('仅管理员可以访问。', 403);
+      if (path.startsWith('/api/admin/')) return owner(user,env) ? await adminRoute(request, env, user, path) : fail('仅管理员可以访问。', 403);
       return await apiRoute(request, env, ctx, user, path);
     } catch (error) {
       if (error instanceof SyntaxError) return fail('请求内容不是有效 JSON。');
