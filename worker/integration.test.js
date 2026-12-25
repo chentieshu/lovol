@@ -158,3 +158,35 @@ test('a truncated stream cannot be counted as a successful response', async t =>
   await (await request('chat',{messages})).text();
   assert.equal([...events.values()][0].status,502);
 });
+
+test('video accepts all six upstream ratios and enforces the actual duration range', async t => {
+  const {request,calls} = await app(t, () => Response.json({url:'/v1/media/sample.mp4'}));
+  assert.equal((await request('video',{prompt:'test',duration:3})).status,400);
+  for (const size of ['16:9','9:16','21:9','4:3','3:4','1:1']) {
+    const r = await request('video',{prompt:'test',duration:4,size});
+    assert.equal(r.status,200);
+    assert.equal(calls.at(-1).url,base+'/v1/videos');
+    assert.equal(calls.at(-1).body.size,size);
+  }
+});
+
+test('binary and b64 images produce one or more displayable attachments', async t => {
+  const {request} = await app(t, ({body}) => body.prompt === 'binary'
+    ? new Response(new Uint8Array([137,80,78,71]),{headers:{'Content-Type':'image/png'}})
+    : Response.json({data:[{b64_json:'iVBORw0KGgo='},{url:'/v1/media/img.webp'}]}));
+  for (const prompt of ['binary','multiple']) {
+    const r = await (await request('image',{prompt})).json();
+    assert.equal(r.media.length,prompt === 'binary' ? 1 : 2);
+    assert.match(r.media[0].url,/^data:image\/png;base64,/);
+  }
+});
+
+test('diagnostics distinguishes HTTP 200 from readiness and does not return raw fields', async t => {
+  const {request} = await app(t, () => Response.json({status:'no_account',accounts:0,browser_running:false,secret:'hidden'}));
+  const r = await (await request('admin/diagnostics',{})).json();
+  const ready = r.checks.find(c=>c.path === '/readyz');
+  assert.equal(ready.status,200);
+  assert.equal(ready.warning,true);
+  assert.match(ready.detail,/没有可用账号/);
+  assert.doesNotMatch(JSON.stringify(r),/hidden/);
+});

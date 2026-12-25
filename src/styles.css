@@ -16,3 +16,14 @@
 .connection-report{display:grid;gap:8px;margin:10px 0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
 .connection-report strong{color:#20674d}
 .connection-report .unavailable{color:#a4462e}
+
+.intent-note{flex-basis:100%;font-size:12px;font-weight:500}
+.media-settings .intent-note button,.file-actions button{background:none;border:0;padding:3px;color:var(--accent);font:inherit;text-decoration:underline}
+.output-item{margin:10px 0;max-width:100%}
+.output-item video.generated-video{height:auto;max-height:55vh;aspect-ratio:auto}
+.output-item audio,.inline-image img{max-width:100%}
+.output-item .media-link img,.inline-image img{max-height:55vh;object-fit:contain}
+.file-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:6px;font-size:12px;color:#785235}
+.external-artifact{display:block;overflow-wrap:anywhere;font-size:13px;margin:8px 0}
+.mode-menu{max-height:min(320px,46dvh);overflow-y:auto}
+@media(max-width:520px){.media-settings{gap:6px}.media-settings label,.media-settings button{max-width:100%}.composer-wrap{max-height:65dvh;overflow-y:auto}.composer-wrap:has(.mode-menu){overflow:visible}}

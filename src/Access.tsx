@@ -37,7 +37,7 @@ export function Access({ onLogin }: { onLogin: (user: User) => void }) {
 export function Admin({ onClose, onLogout }: { onClose: () => void; onLogout: () => void }) {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [usage, setUsage] = useState<Usage[]>([]);
-  const [checks, setChecks] = useState<{ path: string; status: number; ms: number; detail?: string }[]>([]);
+  const [checks, setChecks] = useState<{ path: string; status: number; ms: number; detail?: string; warning?: boolean }[]>([]);
   async function checkConnection() {
     setBusy(true); setChecks([]); setMessage('');
     try { setChecks((await api('/api/admin/diagnostics', 'POST')).checks); }
@@ -84,7 +84,7 @@ export function Admin({ onClose, onLogout }: { onClose: () => void; onLogout: ()
         <button className="check-connection" type="button" onClick={() => void checkConnection()} disabled={busy || !hasKey}>检查已保存的连接</button>
         <p>只读取服务状态、模型和文档，不提交生成任务。</p>
         <div className="connection-report" role="status">{checks.map(c => <div key={c.path}>
-          <strong className={c.status >= 200 && c.status < 300 ? '' : 'unavailable'}>{c.path} · {c.status || '未连接'}</strong> · {c.ms} ms
+          <strong className={!c.warning && c.status >= 200 && c.status < 300 ? '' : 'unavailable'}>{c.path} · {c.status || '未连接'}</strong> · {c.ms} ms
           {c.detail && <div>{c.detail}</div>}
         </div>)}</div>
         {checks.length > 0 && <p>部分服务不公开健康检查或文档。模型列表可用也不保证生成成功。</p>}

@@ -1,3 +1,6 @@
+import { chatParts, collectMedia, explainFailure, safeMediaPath } from './outputs.js';
+export { safeMediaPath };
+
 const SESSION_AGE = 7 * 24 * 60 * 60;
 const encoder = new TextEncoder();
 const json = (body, status = 200, headers = {}) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
@@ -196,15 +199,6 @@ async function adminRoute(request, env, ctx, path) {
   }
   return fail('找不到接口。', 404);
 }
-export function safeMediaPath(value, base) {
-  try {
-    const parsed = new URL(value, base);
-    const target = new URL(base);
-    const sameHost = parsed.origin === target.origin || (parsed.protocol === 'http:' && parsed.host === target.host);
-    if (sameHost && !parsed.username && !parsed.password && /^\/v1\/media\/[a-zA-Z0-9_./-]+$/.test(parsed.pathname) && !parsed.pathname.includes('..')) return `/api/media${parsed.pathname.slice('/v1/media'.length)}`;
-  } catch { /* Invalid URL. */ }
-  return null;
-}
 async function settingsForRequest(env) {
   const settings = await env.DB.prepare('SELECT base_url,encrypted_key FROM app_settings WHERE id=1').first();
   if (!settings?.base_url || !settings?.encrypted_key) return null;
@@ -236,9 +230,17 @@ async function diagnostics(env) {
         headers: path === '/v1/models' ? { Authorization: 'Bearer ' + config.key } : {}
       });
       const result = { path, status: response.status, ms: Date.now() - started };
-      if (response.ok && (path === '/v1/models' || path === '/openapi.json')) {
+      if (response.ok) {
         const data = await response.json().catch(() => null);
-        if (path === '/v1/models') {
+        if (path === '/readyz') {
+          result.warning = data?.status !== 'ready' || data?.browser_running === false || data?.accounts === 0;
+          const state = data?.status === 'ready' ? '服务就绪' : data?.status === 'no_account' ? '没有可用账号' : '未确认就绪状态';
+          const accounts = Number.isInteger(data?.accounts) ? ' · 启用账号 ' + data.accounts : '';
+          const browser = typeof data?.browser_running === 'boolean' ? ' · 浏览器' + (data.browser_running ? '运行中' : '未运行') : '';
+          result.detail = state + accounts + browser;
+        } else if (path === '/healthz') {
+          result.detail = data?.status === 'ok' ? '服务响应正常' : '未确认健康状态';
+        } else if (path === '/v1/models') {
           result.detail = Array.isArray(data?.data)
             ? data.data.map(m => m?.id).filter(id => typeof id === 'string' && /^[\w./:-]{1,90}$/.test(id) && id !== config.key).slice(0,16).join('、') || '没有可用模型'
             : '模型列表格式异常';
@@ -278,7 +280,7 @@ async function mediaRoute(request, config, endpoint, authenticated = false) {
   const response = await fetch(config.base + endpoint, { headers, signal: request.signal, redirect: 'manual' });
   if (!response.ok) return failure(response.status);
   const type = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
-  if (!type || !/^(image\/(png|jpeg|webp|gif|avif)|video\/(mp4|webm|quicktime)|application\/octet-stream)$/.test(type)) return fail('媒体格式不可用。', 502);
+  if (!type || !/^(image\/(png|jpeg|webp|gif|avif)|video\/(mp4|webm|quicktime)|audio\/(mpeg|wav|x-wav|ogg|mp4|flac)|application\/(octet-stream|pdf|zip))$/.test(type)) return fail('媒体格式不可用。', 502);
   const output = new Headers({ 'Content-Type': type, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" });
   for (const name of ['Content-Range','Accept-Ranges','Content-Length']) {
     if (response.headers.has(name)) output.set(name, response.headers.get(name));
@@ -289,17 +291,55 @@ async function mediaRoute(request, config, endpoint, authenticated = false) {
 const validTask = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,132}$/.test(id);
 const taskEvent = (config, user, kind, id) => digest(JSON.stringify([config.base, user.id, kind, id]));
 
-export function normalizeTask(kind, data, base, id = data?.id) {
-  const status = data?.status;
-  if (['failed','cancelled','canceled','expired'].includes(status)) return { status: 'failed', error: '生成任务失败或已取消，请调整描述后重试。' };
-  const value = data?.result?.url || data?.url || data?.data?.[0]?.url || data?.result?.data?.[0]?.url;
-  if (['completed','succeeded'].includes(status) || (!status && value)) {
-    const url = safeMediaPath(value, base) || (kind === 'video' && validTask(id) ? '/api/video/' + id + '/content' : null);
-    if (!url) return null;
-    return { status: 'succeeded', url, result: { url } };
+// Small binary responses can be rendered inline. Use task URLs for large media.
+async function readProvider(response) {
+  const type = (response.headers.get('content-type') || '').split(';')[0].toLowerCase();
+  if (!response.ok || !/^(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm)|audio\/(mpeg|wav|ogg|mp4))$/.test(type)) {
+    return response.json().catch(() => null);
   }
-  if (!validTask(id) || (!status && !data?.id) || data?.error) return null;
-  return { status: status === 'queued' ? 'queued' : 'processing', id };
+  if (!response.body) return null;
+  const reader = response.body.getReader();
+  const pieces = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > 8 * 1024 * 1024) {
+      await reader.cancel();
+      return { error: { code: 'binary_too_large' } };
+    }
+    for (let i = 0; i < value.length; i += 16384) pieces.push(String.fromCharCode(...value.subarray(i, i+16384)));
+  }
+  return total ? { url: 'data:' + type + ';base64,' + btoa(pieces.join('')) } : null;
+}
+
+export function normalizeTask(kind, data, base, id = data?.id ?? data?.task_id ?? data?.taskId ?? data?.data?.id) {
+  if (!data) return null;
+  const status = String(data.status ?? data.state ?? data.data?.status ?? '').toLowerCase();
+  if (['failed','error','cancelled','canceled','expired','rejected'].includes(status) || data.error) {
+    return { status: 'failed', error: explainFailure(data) || '上游未完成生成，请检查任务状态和参数。' };
+  }
+  const media = collectMedia(data, base, kind);
+  const finished = ['completed','succeeded','success','done','finished','ready'].includes(status);
+  if (finished || (!status && media.length)) {
+    if (kind === 'video' && validTask(id) && !media.some(x => x.url.startsWith('/api/') || x.url.startsWith('data:'))) {
+      media.unshift({ kind, url: '/api/video/' + id + '/content' });
+    }
+    if (!media.length) return { status: 'failed', error: '任务已结束，但上游未返回可用的媒体文件。请检查输出格式和媒体地址。' };
+    const url = media[0].url;
+    return { status: 'succeeded', url, result: { url }, media };
+  }
+  if (!validTask(id) || (!status && !data.id && !data.task_id && !data.taskId && !data.data?.id)) return null;
+  const progress = Number(data.progress ?? data.data?.progress);
+  return { status: ['queued','pending','waiting'].includes(status) ? 'queued' : 'processing', id,
+    ...(Number.isFinite(progress) && progress >= 0 && progress < 100 ? { progress: Math.floor(progress) } : {}) };
+}
+
+function taskResponse(result) {
+  // Avoid sending large embedded outputs three times for legacy URL fields.
+  if (result.url?.startsWith('data:')) return json({ status: result.status, media: result.media });
+  return json(result);
 }
 
 async function pollTask(request, env, config, user, kind, id, content) {
@@ -315,8 +355,12 @@ async function pollTask(request, env, config, user, kind, id, content) {
   let result;
   try {
     const response = await upstream({ signal: controller.signal }, config, path);
-    if (!response.ok) return failure(response.status);
-    result = normalizeTask(kind, await response.json().catch(() => null), config.base, id);
+    if (response.status === 410) {
+      result = { status:'failed', error:'上游未找到原任务，任务可能已过期。' };
+    } else {
+      if (!response.ok) return failure(response.status);
+      result = normalizeTask(kind, await readProvider(response), config.base, id);
+    }
   } finally {
     clearTimeout(timer);
     request.signal.removeEventListener('abort', cancel);
@@ -325,9 +369,9 @@ async function pollTask(request, env, config, user, kind, id, content) {
   if (!result) return fail('无法解析上游任务结果。', 502);
   if (!result.id) {
     await env.DB.prepare('UPDATE usage_events SET status=?, response_chars=? WHERE id=? AND status=202')
-      .bind(result.error ? 502 : 200, result.url?.length || 0, event).run();
+      .bind(result.error ? 502 : 200, result.url?.startsWith('data:') ? 0 : result.url?.length || 0, event).run();
   }
-  return json(result);
+  return taskResponse(result);
 }
 
 async function generate(request, env, config, user, kind) {
@@ -335,9 +379,9 @@ async function generate(request, env, config, user, kind) {
   if (typeof data.prompt !== 'string' || !data.prompt.trim() || data.prompt.length > 4000) return fail('请输入描述（最多 4000 字）。');
   const image = kind === 'image';
   const size = data.size ?? (image ? '1:1' : '16:9');
-  if (!(image ? ['1:1','16:9','9:16','4:3','3:4'] : ['16:9','9:16','1:1']).includes(size)) return fail('不支持此画面比例。');
+  if (!(image ? ['1:1','16:9','9:16','4:3','3:4'] : ['16:9','9:16','1:1','21:9','4:3','3:4']).includes(size)) return fail('不支持此画面比例。');
   const duration = data.duration ?? 5;
-  if (!image && (!Number.isInteger(duration) || duration < 1 || duration > 30)) return fail('视频时长应为 1 至 30 秒。');
+  if (!image && (!Number.isInteger(duration) || duration < 4 || duration > 30)) return fail('视频时长应为 4 至 30 秒。');
   const payload = { prompt: data.prompt, size, ...(image ? { model: 'muse-image', response_format: 'url' } : { model: 'muse-video', duration }) };
   if (data.reference_image !== undefined) {
     const ref = data.reference_image;
@@ -352,16 +396,19 @@ async function generate(request, env, config, user, kind) {
     await response.body?.cancel();
     response = await upstream(request, config, '/v1/images/generations', payload);
   }
-  const raw = response.ok ? await response.json().catch(() => null) : null;
+  const raw = await readProvider(response);
   const result = normalizeTask(kind, raw, config.base);
-  const id = result?.id || (result?.url?.endsWith('/content') ? raw?.id : null);
+  const id = result?.id || (result?.url?.endsWith('/content') ? (raw?.id ?? raw?.task_id ?? raw?.taskId ?? raw?.data?.id) : null);
   const event = id ? await taskEvent(config, user, kind, id) : crypto.randomUUID();
   const status = !response.ok ? Math.max(400,response.status) : !result || result.error ? 502 : result.id ? 202 : 200;
-  const saved = await recordUsage(env, user, kind, data.prompt.length, result?.url?.length || 0, status, raw?.usage, event);
+  const saved = await recordUsage(env, user, kind, data.prompt.length, result?.url?.startsWith('data:') ? 0 : result?.url?.length || 0, status, raw?.usage, event);
   if (id && !saved) return fail('上游已接收任务，但无法保存任务记录。请联系管理员，避免重复提交。', 503);
-  if (!response.ok) return failure(response.status);
+  if (!response.ok) {
+    const detail = explainFailure(raw);
+    return detail && ![401,403].includes(response.status) ? fail(detail, response.status === 429 ? 429 : 502) : failure(response.status);
+  }
   if (!result) return fail('上游没有返回可用的媒体链接或任务编号。', 502);
-  return json(result);
+  return taskResponse(result);
 }
 
 async function apiRoute(request, env, ctx, user, path) {
@@ -387,24 +434,26 @@ async function chat(request, env, ctx, user, config) {
   const response = await upstream(request, config, endpoint, payload);
   if (!response.ok) {
     ctx.waitUntil(recordUsage(env, user, kind, input, 0, Math.max(response.status, 400)));
-    return failure(response.status);
+    const detail = ![401,403].includes(response.status) && explainFailure(await response.json().catch(() => null));
+    return detail ? fail(detail, response.status === 429 ? 429 : 502) : failure(response.status);
   }
   const contentType = response.headers.get('content-type') || '';
-  if (contentType.includes('application/json')) {
-    const data = await response.json().catch(() => null);
-    const text = data?.choices?.[0]?.message?.content;
-    if (typeof text !== 'string' || !text) {
+  if (contentType.includes('json') || /^(image|video|audio)\//.test(contentType)) {
+    const data = await readProvider(response);
+    const { text, media, failed } = chatParts(data, config.base);
+    if (failed || (!text && !media.length)) {
       ctx.waitUntil(recordUsage(env, user, kind, input, 0, 502));
-      return fail('上游没有返回有效的聊天内容。', 502);
+      return fail(explainFailure(data) || '上游没有返回有效的聊天内容。', 502);
     }
     ctx.waitUntil(recordUsage(env, user, kind, input, text.length, 200, data.usage));
-    return json({ text });
+    return json({ text, media });
   }
   if (contentType.includes('text/html') || !response.body) {
     ctx.waitUntil(recordUsage(env, user, kind, input, 0, 502));
     return fail('上游没有返回聊天流，请检查服务地址。', 502);
   }
   let buffer = '', length = 0, usage = null, failed = false, complete = false;
+  let hasMedia = false;
   const decoder = new TextDecoder();
   function count(chunk, end = false) {
     buffer += decoder.decode(chunk, { stream: !end });
@@ -417,10 +466,12 @@ async function chat(request, env, ctx, user, config) {
       if (!payload) continue;
       try {
         const data = JSON.parse(payload);
-        length += data.choices?.[0]?.delta?.content?.length || 0;
-        if (data.choices?.[0]?.finish_reason) complete = true;
+        const parts = chatParts(data, config.base);
+        length += parts.text.length;
+        if (parts.media.length) hasMedia = true;
+        if (parts.done) complete = true;
         if (data.usage) usage = data.usage;
-        if (data.error) failed = true;
+        if (parts.failed) failed = true;
       } catch { failed = true; }
     }
   }
@@ -428,7 +479,7 @@ async function chat(request, env, ctx, user, config) {
     transform(chunk, controller) { count(chunk); controller.enqueue(chunk); },
     flush() {
       count(undefined, true);
-      ctx.waitUntil(recordUsage(env, user, kind, input, length, failed || !length || !complete ? 502 : 200, usage));
+      ctx.waitUntil(recordUsage(env, user, kind, input, length, failed || (!length && !hasMedia) || !complete ? 502 : 200, usage));
     }
   }));
   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform' } });
