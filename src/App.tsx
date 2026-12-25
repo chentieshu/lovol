@@ -163,7 +163,7 @@ export default function App() {
     {mobileOpen && <button className="mobile-backdrop" aria-label="关闭侧边栏" onClick={() => setMobileOpen(false)} />}
     <aside className={`sidebar ${sidebarOpen ? '' : 'collapsed'} ${mobileOpen ? 'mobile-open' : ''}`}>
       <div className="sidebar-top"><button className="brand" onClick={startNew} aria-label="Muse Chat 首页"><span className="brand-mark"><Sparkles size={18} strokeWidth={2.5}/></span><span>Muse<span className="brand-light"> Chat</span></span></button><button className="icon-button sidebar-toggle" onClick={() => { setSidebarOpen(false); setMobileOpen(false); }} title="收起侧边栏"><PanelLeftClose size={19}/></button></div>
-      <button className="new-chat" onClick={startNew}><Plus size={18}/><span>新对话</span><span className="new-shortcut">⌘ K</span></button>
+      <button className="new-chat" onClick={startNew}><Plus size={18}/><span>新对话</span></button>
       <div className="sidebar-scroll"><div className="nav-label">最近的对话</div>
         {conversations.length === 0 ? <div className="empty-history">你的对话会显示在这里</div> : [...conversations].sort((a,b) => b.updatedAt-a.updatedAt).map(c => <div key={c.id} className={`history-item ${activeId === c.id ? 'selected' : ''}`}><button className="history-link" onClick={() => selectConversation(c.id)} title={c.title}><MessageSquare size={16}/><span>{c.title}</span></button><button className="history-more" onClick={() => setMenuId(menuId === c.id ? null : c.id)} aria-label={`管理 ${c.title}`}><MoreHorizontal size={17}/></button>{menuId === c.id && <div className="history-menu"><button onClick={() => renameConversation(c.id,c.title)}>重命名</button><button className="danger" onClick={() => removeConversation(c.id)}>删除对话</button></div>}</div>)}
       </div>
