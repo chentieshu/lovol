@@ -34,10 +34,11 @@ async function decrypt(env, text) {
   const key = await crypto.subtle.importKey('raw', await dataKey(env), 'AES-GCM', false, ['decrypt']);
   return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromHex(nonce) }, key, fromHex(cipher)));
 }
-async function bodyOf(request) {
+async function bodyOf(request, limit = 32000) {
   if (!request.headers.get('content-type')?.startsWith('application/json')) throw new Error('请提交 JSON 数据。');
+  if (Number(request.headers.get('Content-Length')) > limit * 4) throw new Error('请求过长。');
   const text = await request.text();
-  if (text.length > 32000) throw new Error('请求过长。');
+  if (text.length > limit) throw new Error('请求过长。');
   return JSON.parse(text);
 }
 function originAllowed(request) {
@@ -137,6 +138,7 @@ async function adminRoute(request, env, ctx, path) {
   const cursorValue = new URL(request.url).searchParams.get('cursor') || '0';
   if (!/^\d{1,8}$/.test(cursorValue)) return fail('无效的分页参数。');
   const cursor = Number(cursorValue);
+  if (path === '/api/admin/diagnostics' && request.method === 'POST') return diagnostics(env);
   if (path === '/api/admin/users' && request.method === 'GET') {
     const { results } = await env.DB.prepare(`SELECT u.id,u.email,u.role,u.status,u.created_at,
       COALESCE(COUNT(e.id),0) AS requests, COALESCE(SUM(e.request_chars),0) AS input_chars,
@@ -197,7 +199,9 @@ async function adminRoute(request, env, ctx, path) {
 export function safeMediaPath(value, base) {
   try {
     const parsed = new URL(value, base);
-    if (parsed.origin === new URL(base).origin && /^\/v1\/media\/[a-zA-Z0-9_./-]+$/.test(parsed.pathname) && !parsed.pathname.includes('..')) return `/api/media${parsed.pathname.slice('/v1/media'.length)}`;
+    const target = new URL(base);
+    const sameHost = parsed.origin === target.origin || (parsed.protocol === 'http:' && parsed.host === target.host);
+    if (sameHost && !parsed.username && !parsed.password && /^\/v1\/media\/[a-zA-Z0-9_./-]+$/.test(parsed.pathname) && !parsed.pathname.includes('..')) return `/api/media${parsed.pathname.slice('/v1/media'.length)}`;
   } catch { /* Invalid URL. */ }
   return null;
 }
@@ -209,73 +213,225 @@ async function settingsForRequest(env) {
 export async function upstream(request, config, endpoint, body) {
   return fetch(`${config.base}${endpoint}`, { method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${config.key}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: request.signal, redirect: 'manual' });
 }
-async function recordUsage(env, user, kind, input, output, status, usage = null) {
+async function recordUsage(env, user, kind, input, output, status, usage = null, event = crypto.randomUUID()) {
   try {
     await env.DB.prepare(`INSERT INTO usage_events(id,user_id,kind,request_chars,response_chars,input_tokens,output_tokens,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)`)
-      .bind(crypto.randomUUID(), user.id, kind, input, output, usage?.prompt_tokens ?? null, usage?.completion_tokens ?? null, status, now()).run();
-  } catch (error) { console.error(JSON.stringify({ event: 'usage_write_failed', kind, message: String(error) })); }
+      .bind(event, user.id, kind, input, output, usage?.prompt_tokens ?? null, usage?.completion_tokens ?? null, status, now()).run();
+    return true;
+  } catch {
+    console.error(JSON.stringify({ event: 'usage_write_failed', kind }));
+    return false;
+  }
 }
-async function mediaRoute(request, env, config, path) {
-  const suffix = path.slice('/api/media/'.length);
-  if (!/^[a-zA-Z0-9_./-]+$/.test(suffix) || suffix.includes('..')) return fail('无效的媒体地址。');
-  const response = await fetch(`${config.base}/v1/media/${suffix}`, { signal: request.signal, redirect: 'manual' });
-  if (!response.ok) return fail('媒体暂不可用。', response.status);
-  return new Response(response.body, { status: response.status, headers: { 'Content-Type': response.headers.get('Content-Type') || 'application/octet-stream', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' } });
+async function diagnostics(env) {
+  const config = await settingsForRequest(env);
+  if (!config) return fail('请先保存接口地址和密钥。');
+  const checks = await Promise.all(['/healthz','/readyz','/v1/models','/openapi.json'].map(async path => {
+    const started = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch(config.base + path, {
+        signal: controller.signal, redirect: 'manual',
+        headers: path === '/v1/models' ? { Authorization: 'Bearer ' + config.key } : {}
+      });
+      const result = { path, status: response.status, ms: Date.now() - started };
+      if (response.ok && (path === '/v1/models' || path === '/openapi.json')) {
+        const data = await response.json().catch(() => null);
+        if (path === '/v1/models') {
+          result.detail = Array.isArray(data?.data)
+            ? data.data.map(m => m?.id).filter(id => typeof id === 'string' && /^[\w./:-]{1,90}$/.test(id) && id !== config.key).slice(0,16).join('、') || '没有可用模型'
+            : '模型列表格式异常';
+        } else {
+          const capabilities = {
+            '/v1/chat/completions':'对话', '/v1/images/generations':'生图', '/v1/images/tasks':'异步生图',
+            '/v1/images/edits':'编辑', '/v1/videos':'视频', '/v1/responses':'Responses', '/v1/messages':'Messages'
+          };
+          const version = String(data?.info?.version || '');
+          result.detail = (data?.paths ? (/^[\d.]{1,20}$/.test(version) ? version + ' · ' : '') +
+            Object.entries(capabilities).filter(([key]) => data.paths[key]?.post).map(([,label]) => label).join('、') : '未获取到 OpenAPI 描述');
+        }
+      } else await response.body?.cancel();
+      return result;
+    } catch { return { path, status: 0, ms: Date.now() - started, detail: '连接失败或超时' }; }
+    finally { clearTimeout(timer); }
+  }));
+  return json({ checks });
 }
+
+function failure(status) {
+  const reason = {
+    401: '上游鉴权失败，请管理员检查 API Key。',
+    403: '上游拒绝访问，请管理员检查隧道、访问策略和密钥权限。',
+    404: '上游接口或任务不存在，请检查服务地址和版本。',
+    422: '上游不接受当前参数，请调整输入或生成设置。',
+    429: '上游请求过多或额度不足，请稍后重试。'
+  }[status] || '上游服务暂时不可用，请稍后重试。';
+  return fail(reason + '（上游 HTTP ' + status + '）', status === 429 ? 429 : status >= 500 ? 503 : 502);
+}
+
+async function mediaRoute(request, config, endpoint, authenticated = false) {
+  const headers = new Headers();
+  const range = request.headers.get('Range');
+  if (range && /^bytes=\d*-\d*$/.test(range)) headers.set('Range', range);
+  if (authenticated) headers.set('Authorization', 'Bearer ' + config.key);
+  const response = await fetch(config.base + endpoint, { headers, signal: request.signal, redirect: 'manual' });
+  if (!response.ok) return failure(response.status);
+  const type = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+  if (!type || !/^(image\/(png|jpeg|webp|gif|avif)|video\/(mp4|webm|quicktime)|application\/octet-stream)$/.test(type)) return fail('媒体格式不可用。', 502);
+  const output = new Headers({ 'Content-Type': type, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox" });
+  for (const name of ['Content-Range','Accept-Ranges','Content-Length']) {
+    if (response.headers.has(name)) output.set(name, response.headers.get(name));
+  }
+  return new Response(response.body, { status: response.status, headers: output });
+}
+
+const validTask = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,132}$/.test(id);
+const taskEvent = (config, user, kind, id) => digest(JSON.stringify([config.base, user.id, kind, id]));
+
+export function normalizeTask(kind, data, base, id = data?.id) {
+  const status = data?.status;
+  if (['failed','cancelled','canceled','expired'].includes(status)) return { status: 'failed', error: '生成任务失败或已取消，请调整描述后重试。' };
+  const value = data?.result?.url || data?.url || data?.data?.[0]?.url || data?.result?.data?.[0]?.url;
+  if (['completed','succeeded'].includes(status) || (!status && value)) {
+    const url = safeMediaPath(value, base) || (kind === 'video' && validTask(id) ? '/api/video/' + id + '/content' : null);
+    if (!url) return null;
+    return { status: 'succeeded', url, result: { url } };
+  }
+  if (!validTask(id) || (!status && !data?.id) || data?.error) return null;
+  return { status: status === 'queued' ? 'queued' : 'processing', id };
+}
+
+async function pollTask(request, env, config, user, kind, id, content) {
+  const event = await taskEvent(config, user, kind, id);
+  const row = await env.DB.prepare('SELECT id FROM usage_events WHERE id=? AND user_id=?').bind(event,user.id).first();
+  if (!row) return fail('找不到该账号的任务。', 404);
+  const path = (kind === 'image' ? '/v1/images/tasks/' : '/v1/videos/') + id;
+  if (content) return kind === 'video' ? mediaRoute(request, config, path + '/content', true) : fail('无效的任务路径。');
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  const timer = setTimeout(cancel, 20000);
+  request.signal.addEventListener('abort', cancel, { once: true });
+  let result;
+  try {
+    const response = await upstream({ signal: controller.signal }, config, path);
+    if (!response.ok) return failure(response.status);
+    result = normalizeTask(kind, await response.json().catch(() => null), config.base, id);
+  } finally {
+    clearTimeout(timer);
+    request.signal.removeEventListener('abort', cancel);
+  }
+
+  if (!result) return fail('无法解析上游任务结果。', 502);
+  if (!result.id) {
+    await env.DB.prepare('UPDATE usage_events SET status=?, response_chars=? WHERE id=? AND status=202')
+      .bind(result.error ? 502 : 200, result.url?.length || 0, event).run();
+  }
+  return json(result);
+}
+
+async function generate(request, env, config, user, kind) {
+  const data = await bodyOf(request, 2850000);
+  if (typeof data.prompt !== 'string' || !data.prompt.trim() || data.prompt.length > 4000) return fail('请输入描述（最多 4000 字）。');
+  const image = kind === 'image';
+  const size = data.size ?? (image ? '1:1' : '16:9');
+  if (!(image ? ['1:1','16:9','9:16','4:3','3:4'] : ['16:9','9:16','1:1']).includes(size)) return fail('不支持此画面比例。');
+  const duration = data.duration ?? 5;
+  if (!image && (!Number.isInteger(duration) || duration < 1 || duration > 30)) return fail('视频时长应为 1 至 30 秒。');
+  const payload = { prompt: data.prompt, size, ...(image ? { model: 'muse-image', response_format: 'url' } : { model: 'muse-video', duration }) };
+  if (data.reference_image !== undefined) {
+    const ref = data.reference_image;
+    if (typeof ref !== 'string' || ref.length > 2796230 || !/^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+=*$/.test(ref)) return fail('请上传 2 MB 以内的 PNG、JPEG 或 WebP 图片。');
+    payload.reference_image = ref;
+  }
+  const asyncImage = image && data.async === true;
+  let response = await upstream(request, config, image ? asyncImage ? '/v1/images/tasks' : '/v1/images/generations' : '/v1/videos',
+    asyncImage ? { ...payload, timeout: 600 } : payload);
+  // Retry creation only if the async route is explicitly unavailable.
+  if (asyncImage && [404,405].includes(response.status)) {
+    await response.body?.cancel();
+    response = await upstream(request, config, '/v1/images/generations', payload);
+  }
+  const raw = response.ok ? await response.json().catch(() => null) : null;
+  const result = normalizeTask(kind, raw, config.base);
+  const id = result?.id || (result?.url?.endsWith('/content') ? raw?.id : null);
+  const event = id ? await taskEvent(config, user, kind, id) : crypto.randomUUID();
+  const status = !response.ok ? Math.max(400,response.status) : !result || result.error ? 502 : result.id ? 202 : 200;
+  const saved = await recordUsage(env, user, kind, data.prompt.length, result?.url?.length || 0, status, raw?.usage, event);
+  if (id && !saved) return fail('上游已接收任务，但无法保存任务记录。请联系管理员，避免重复提交。', 503);
+  if (!response.ok) return failure(response.status);
+  if (!result) return fail('上游没有返回可用的媒体链接或任务编号。', 502);
+  return json(result);
+}
+
 async function apiRoute(request, env, ctx, user, path) {
   const config = await settingsForRequest(env);
   if (!config) return fail('服务尚未配置，请联系管理员设置接口地址和 API Key。', 503);
-  if (path.startsWith('/api/media/') && request.method === 'GET') return mediaRoute(request, env, config, path);
-  let kind, endpoint, payload, input = 0;
-  if (path === '/api/chat' && request.method === 'POST') {
-    const data = await bodyOf(request);
-    if (!Array.isArray(data.messages) || !data.messages.length || data.messages.length > 80 || data.messages.some(m => !['user','assistant'].includes(m?.role) || typeof m?.content !== 'string' || m.content.length > 30000)) return fail('对话内容无效或过长。');
-    kind = 'chat'; endpoint = '/v1/chat/completions';
-    input = data.messages.reduce((sum,m) => sum + m.content.length, 0);
-    payload = { model: 'muse-spark', messages: data.messages, stream: true, stream_options: { include_usage: true } };
-  } else if ((path === '/api/image' || path === '/api/video') && request.method === 'POST') {
-    const data = await bodyOf(request);
-    if (typeof data.prompt !== 'string' || !data.prompt.trim() || data.prompt.length > 4000) return fail('请输入描述（最多 4000 字）。');
-    kind = path === '/api/image' ? 'image' : 'video'; input = data.prompt.length;
-    endpoint = kind === 'image' ? '/v1/images/generations' : '/v1/videos';
-    payload = kind === 'image' ? { model: 'muse-image', prompt: data.prompt, size: '1:1', response_format: 'url' } : { model: 'muse-video', prompt: data.prompt, duration: 5, size: '16:9' };
-  } else if (/^\/api\/video\/task_[a-zA-Z0-9_-]{1,128}$/.test(path) && request.method === 'GET') {
-    const response = await upstream(request, config, `/v1/videos/${path.slice('/api/video/'.length)}`);
-    if (!response.ok) return fail('查询视频任务失败。', response.status);
-    const data = await response.json();
-    if (data?.result?.url) data.result.url = safeMediaPath(data.result.url, config.base);
-    return json(data);
-  } else return fail('找不到接口。', 404);
+  if (path.startsWith('/api/media/') && request.method === 'GET') {
+    const endpoint = path.replace('/api/media/', '/v1/media/');
+    if (safeMediaPath(endpoint, config.base) !== path) return fail('无效的媒体地址。');
+    return mediaRoute(request, config, endpoint);
+  }
+  const task = path.match(/^\/api\/(image|video)\/([a-zA-Z0-9_-]{1,132})(\/content)?$/);
+  if (task && request.method === 'GET') return pollTask(request, env, config, user, task[1], task[2], task[3]);
+  if (request.method === 'POST' && ['/api/image','/api/video'].includes(path)) return generate(request, env, config, user, path.slice(5));
+  if (path !== '/api/chat' || request.method !== 'POST') return fail('找不到接口。', 404);
+  return chat(request, env, ctx, user, config);
+}
+async function chat(request, env, ctx, user, config) {
+  const data = await bodyOf(request);
+  if (!Array.isArray(data.messages) || !data.messages.length || data.messages.length > 80 || data.messages.some(m => !['user','assistant'].includes(m?.role) || typeof m?.content !== 'string' || m.content.length > 30000)) return fail('对话内容无效或过长。');
+  const kind = 'chat', endpoint = '/v1/chat/completions';
+  const input = data.messages.reduce((sum,m) => sum + m.content.length, 0);
+  const payload = { model: 'muse-spark', messages: data.messages, stream: true, stream_options: { include_usage: true } };
   const response = await upstream(request, config, endpoint, payload);
   if (!response.ok) {
-    ctx.waitUntil(recordUsage(env, user, kind, input, 0, response.status));
-    return fail(response.status === 401 || response.status === 403 ? '上游 API Key 无效，请联系管理员。' : '上游请求失败，请稍后重试。', response.status);
+    ctx.waitUntil(recordUsage(env, user, kind, input, 0, Math.max(response.status, 400)));
+    return failure(response.status);
   }
-  if (kind === 'chat') {
-    if (!response.body) return fail('上游没有返回流式内容。', 502);
-    let resultText = '', buffer = '', usage = null;
-    const decoder = new TextDecoder();
-    const stream = response.body.pipeThrough(new TransformStream({
-      transform(chunk, controller) {
-        controller.enqueue(chunk);
-        buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
-        const events = buffer.split('\n\n'); buffer = events.pop() || '';
-        for (const event of events) for (const line of event.split('\n')) if (line.startsWith('data:')) {
-          try { const data = JSON.parse(line.slice(5).trim()); resultText += data.choices?.[0]?.delta?.content || ''; if (data.usage) usage = data.usage; } catch { /* Partial event. */ }
-        }
-      },
-      flush() { ctx.waitUntil(recordUsage(env, user, kind, input, resultText.length, 200, usage)); }
-    }));
-    return new Response(stream, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' } });
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    const data = await response.json().catch(() => null);
+    const text = data?.choices?.[0]?.message?.content;
+    if (typeof text !== 'string' || !text) {
+      ctx.waitUntil(recordUsage(env, user, kind, input, 0, 502));
+      return fail('上游没有返回有效的聊天内容。', 502);
+    }
+    ctx.waitUntil(recordUsage(env, user, kind, input, text.length, 200, data.usage));
+    return json({ text });
   }
-  const data = await response.json();
-  ctx.waitUntil(recordUsage(env, user, kind, input, JSON.stringify(data).length, response.status, data.usage));
-  if (kind === 'image') {
-    const media = safeMediaPath(data?.data?.[0]?.url, config.base);
-    if (!media) return fail('上游没有返回可用的图片链接。', 502);
-    return json({ url: media });
+  if (contentType.includes('text/html') || !response.body) {
+    ctx.waitUntil(recordUsage(env, user, kind, input, 0, 502));
+    return fail('上游没有返回聊天流，请检查服务地址。', 502);
   }
-  return json(data);
+  let buffer = '', length = 0, usage = null, failed = false, complete = false;
+  const decoder = new TextDecoder();
+  function count(chunk, end = false) {
+    buffer += decoder.decode(chunk, { stream: !end });
+    const lines = buffer.split(/\r?\n/);
+    buffer = end ? '' : lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (payload === '[DONE]') { complete = true; continue; }
+      if (!payload) continue;
+      try {
+        const data = JSON.parse(payload);
+        length += data.choices?.[0]?.delta?.content?.length || 0;
+        if (data.choices?.[0]?.finish_reason) complete = true;
+        if (data.usage) usage = data.usage;
+        if (data.error) failed = true;
+      } catch { failed = true; }
+    }
+  }
+  const stream = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) { count(chunk); controller.enqueue(chunk); },
+    flush() {
+      count(undefined, true);
+      ctx.waitUntil(recordUsage(env, user, kind, input, length, failed || !length || !complete ? 502 : 200, usage));
+    }
+  }));
+  return new Response(stream, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform' } });
 }
 export default {
   async fetch(request, env, ctx) {
@@ -285,11 +441,11 @@ export default {
     if (!['GET','POST','PUT','PATCH'].includes(request.method)) return fail('不支持的请求方法。', 405);
     if (request.method !== 'GET' && !originAllowed(request)) return fail('跨站请求被拒绝。', 403);
     try {
-      if (path.startsWith('/api/auth/')) return authRoute(request, env, ctx, path);
+      if (path.startsWith('/api/auth/')) return await authRoute(request, env, ctx, path);
       const user = await currentUser(request, env);
       if (!user) return fail('请先登录已获批准的账户。', 401);
-      if (path.startsWith('/api/admin/')) return user.role === 'admin' && user.email === env.ADMIN_EMAIL.toLowerCase() ? adminRoute(request, env, ctx, path) : fail('仅管理员可以访问。', 403);
-      return apiRoute(request, env, ctx, user, path);
+      if (path.startsWith('/api/admin/')) return user.role === 'admin' && user.email === env.ADMIN_EMAIL.toLowerCase() ? await adminRoute(request, env, ctx, path) : fail('仅管理员可以访问。', 403);
+      return await apiRoute(request, env, ctx, user, path);
     } catch (error) {
       if (error instanceof SyntaxError) return fail('请求内容不是有效 JSON。');
       if (error.message === '请求过长。' || error.message === '请提交 JSON 数据。') return fail(error.message);
