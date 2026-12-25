@@ -34,3 +34,5 @@ npx wrangler deploy --dry-run
 管理员 Key 在 D1 中使用 `DATA_KEY` AES-GCM 加密；响应仅返回是否配置，不返回明文。登录会话使用 HttpOnly、Secure、SameSite=Lax Cookie，数据库仅存会话令牌 SHA-256 摘要。记录按用户、日期和能力汇总，Token 数仅在上游返回用量时可用。聊天记录按用户区分并保存在当前浏览器 localStorage；清理浏览器会丢失记录。
 
 [查看接口图谱、能力对照和排查步骤](./API-MAP.md)
+
+[视频工作室、参考素材与验收步骤](./VIDEO-STUDIO.md)

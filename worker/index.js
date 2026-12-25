@@ -1,3 +1,5 @@
+import { productImage, studioPayload, supportsStudio, reserveVideo } from './studio.js';
+import { ratios } from '../shared/studio.js';
 import { chatParts, collectMedia, explainFailure, safeMediaPath } from './outputs.js';
 export { safeMediaPath };
 
@@ -375,14 +377,22 @@ async function pollTask(request, env, config, user, kind, id, content) {
 }
 
 async function generate(request, env, config, user, kind) {
-  const data = await bodyOf(request, 2850000);
+  const data = await bodyOf(request, kind === 'video' ? 4250000 : 2850000);
   if (typeof data.prompt !== 'string' || !data.prompt.trim() || data.prompt.length > 4000) return fail('请输入描述（最多 4000 字）。');
   const image = kind === 'image';
   const size = data.size ?? (image ? '1:1' : '16:9');
-  if (!(image ? ['1:1','16:9','9:16','4:3','3:4'] : ['16:9','9:16','1:1','21:9','4:3','3:4']).includes(size)) return fail('不支持此画面比例。');
+  if (!(image ? ['1:1','16:9','9:16','4:3','3:4'] : ratios).includes(size)) return fail('不支持此画面比例。');
   const duration = data.duration ?? 5;
   if (!image && (!Number.isInteger(duration) || duration < 4 || duration > 30)) return fail('视频时长应为 4 至 30 秒。');
   const payload = { prompt: data.prompt, size, ...(image ? { model: 'muse-image', response_format: 'url' } : { model: 'muse-video', duration }) };
+  if (data.images !== undefined) {
+    const studio = !image && studioPayload(data);
+    if (!studio) return fail('参考图应为 1 至 3 张不同的 JPEG，且不可混用单图参数。');
+    Object.assign(payload,studio);
+    if (!await supportsStudio(config,request.signal)) return fail('上游未声明 Muse Video 2，请管理员检查模型列表和网关版本。本次未发起生成。', 422);
+    const fingerprint = await digest(JSON.stringify([user.id,config.base,payload]));
+    if (!await reserveVideo(env.DB,fingerprint,now())) return fail('一分钟内已提交相同方案，请先查看原任务。',409);
+  }
   if (data.reference_image !== undefined) {
     const ref = data.reference_image;
     if (typeof ref !== 'string' || ref.length > 2796230 || !/^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+=*$/.test(ref)) return fail('请上传 2 MB 以内的 PNG、JPEG 或 WebP 图片。');
@@ -495,6 +505,7 @@ export default {
       if (path.startsWith('/api/auth/')) return await authRoute(request, env, ctx, path);
       const user = await currentUser(request, env);
       if (!user) return fail('请先登录已获批准的账户。', 401);
+      if (path.startsWith('/api/catalog/') && request.method === 'GET') return await productImage(path.slice('/api/catalog/'.length));
       if (path.startsWith('/api/admin/')) return user.role === 'admin' && user.email === env.ADMIN_EMAIL.toLowerCase() ? await adminRoute(request, env, ctx, path) : fail('仅管理员可以访问。', 403);
       return await apiRoute(request, env, ctx, user, path);
     } catch (error) {

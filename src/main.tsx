@@ -1,8 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { TooltipProvider } from '@devin/ds-kit';
 import '@devin/ds-kit/styles.css';
 import App from './App';
 import './styles.css';
 
-createRoot(document.getElementById('root')!).render(<React.StrictMode><TooltipProvider><App /></TooltipProvider></React.StrictMode>);
+createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>);
