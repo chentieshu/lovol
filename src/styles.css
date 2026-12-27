@@ -74,3 +74,22 @@
 @keyframes activity-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.activity-trace.is-active .activity-spark,.activity-spinner{animation:none}.activity-chevron,.activity-progress span{transition:none}}
 @media(max-width:520px){.activity-trace{width:100%;max-width:360px}.activity-summary{min-height:40px}}
+
+/* Keep the chat composer mounted with its draft while the canvas is open. */
+.main-area > :is(creation-board:not([hidden]),.canvas-loading) ~ :is(.conversation, .composer-wrap) {display:none}
+.canvas-loading {margin:auto;text-align:center;font-size:13px;color:var(--text-muted)}
+.canvas-entry {display:flex;align-items:center;gap:6px;color:var(--text);background:var(--surface);border:1px solid #dae2d9;border-radius:10px;min-height:36px;padding:8px 12px;font-size:13px;white-space:nowrap}
+.canvas-entry:hover,.canvas-entry[aria-pressed=true] {color:#22563f;background:#e7f1eb}
+.canvas-entry .mc-breathe {margin:0 0 0 2px;width:8px;height:8px;color:var(--accent)}
+.message-content.media-message {width:460px}
+.media-message .mc-inline {--mc-bg:#f2f6f4;--mc-ink:#254837;--mc-accent:#bbdfd0;--mc-other:#f6decb;width:100%;height:clamp(146px,28vh,240px);border:0;border-radius:16px}
+.mc-inline small {color:#506359;font-weight:400}
+@media(max-width:1050px) {.topbar:has(.canvas-entry) .topbar-status {display:none}}
+@media(max-width:680px) {
+  .topbar-right:has(.canvas-entry) {gap:5px}
+  .topbar-right :is(.canvas-entry,.vs-entry) {padding:7px;font-size:12px}
+}
+@media(max-width:430px) {
+  .topbar:has(.canvas-entry) {padding:0 8px}
+  .topbar-right :is(.canvas-entry,.vs-entry) svg {display:none}
+}

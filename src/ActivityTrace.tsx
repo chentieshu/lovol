@@ -14,7 +14,7 @@ type Props = {
 const terminal = (phase: ActivityPhase) => ['done', 'paused', 'failed'].includes(phase);
 
 export function ActivityTrace({ kind, phase, progress, startedAt, finishedAt }: Props) {
-  const [expanded, setExpanded] = useState(!terminal(phase));
+  const [expanded, setExpanded] = useState(!kind && !terminal(phase));
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (terminal(phase)) { setExpanded(false); return; }
@@ -36,7 +36,7 @@ export function ActivityTrace({ kind, phase, progress, startedAt, finishedAt }: 
     connecting:'正在连接服务', receiving:'正在接收回复', submitted:'正在等待回复', queued:'正在等待回复', retrying:'正在重新连接',
     generating:'正在接收回复', saving:'正在整理回复', done:'回复已生成', paused:'回复已中断', failed:'回复未完成',
   };
-  const title = labels[phase];
+  const title = media && !terminal(phase) ? (expanded ? '收起任务详情' : '查看任务详情') : labels[phase];
   const seconds = Math.max(0, Math.floor(((finishedAt ?? now) - startedAt) / 1000));
   const steps = media ? ['发送生成请求', phase === 'retrying' ? '重试查询任务' : '等待上游任务', '准备媒体预览'] : ['连接服务', '接收内容', '完成回复'];
   const stage = media ? phase === 'connecting' ? 0 : phase === 'retrying' || phase === 'submitted' || phase === 'queued' || phase === 'generating' ? 1 : 2
