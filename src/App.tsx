@@ -1,11 +1,12 @@
 import { Attachments, Sources, Dictate, useAttachments } from './Attachments';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowUp,
   Check,
   ChevronDown,
   Copy,
   Image as ImageIcon,
+  PanelsTopLeft,
   Menu,
   MessageSquare,
   MoreHorizontal,
@@ -27,11 +28,14 @@ import { detectMode } from './intent.js';
 import { Studio, type Production } from './Studio';
 import { hasAccess } from '../shared/access.js';
 import { ratios } from '../shared/studio.js';
+import type { Creation } from './Canvas';
+import './canvas/board.css';
 import { ActivityTrace } from './ActivityTrace';
 
 type Mode = 'chat' | 'image' | 'video';
 type Selection = Mode | 'auto';
 import { exclusive, readRow, loadRows, prefix, pending, pause, type Conversation, type Message } from './threads';
+const Canvas = lazy(() => import('./Canvas'));
 const suggestions = [
   { icon: Sparkles, title: '头脑风暴', text: '帮我想几个有创意的周末计划' },
   { icon: MessageSquare, title: '写作助手', text: '帮我写一封简洁友好的工作邮件' },
@@ -120,10 +124,19 @@ export default function App() {
   const [historyUserId, setHistoryUserId] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [board, setBoard] = useState(location.hash === '#canvas');
+  const [visitedCanvas, setVisitedCanvas] = useState(board);
+  function showBoard(open: boolean) {
+    if (open) setVisitedCanvas(true);
+    setBoard(open);
+    setMobileOpen(false);
+    setShowMenu(false);
+    history.replaceState(null, '', open ? '/#canvas' : '/');
+  }
   const [studio, setStudio] = useState(false);
   const [adminOpen, setAdminOpen] = useState(() => ['/admin', '/admin/'].includes(location.pathname));
-  function navigateAdmin(open: boolean) {
-    history.replaceState(null, '', open ? '/admin' : '/');
+  function navigateAdmin(open: boolean, returnToBoard = board) {
+    history.replaceState(null, '', open ? '/admin' : returnToBoard ? '/#canvas' : '/');
     setAdminOpen(open);
     setMobileOpen(false);
   }
@@ -148,7 +161,7 @@ export default function App() {
       field.style.height = 'auto';
       field.style.height = field.scrollHeight + 'px';
     }
-  }, [input, studio, adminOpen]);
+  }, [input, studio, adminOpen, board]);
   const controllers = useRef(new Map<string, AbortController>());
   const [running, display] = useState<string[]>([]);
   const stored = useRef(new Map<string, Conversation>());
@@ -184,6 +197,8 @@ export default function App() {
   const endRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const allowed = (kind: Mode) => user?.role === 'admin' || hasAccess(user?.access ?? 0, kind);
+  const hasCanvas = allowed('image') || allowed('video');
+  const inCanvas = board && hasCanvas;
   useEffect(() => {
     if (!user) return;
     let live = true,
@@ -198,7 +213,8 @@ export default function App() {
         if (!live) return;
         if (next?.id !== user?.id) {
           cancelAll();
-          navigateAdmin(false);
+          setBoard(false);
+          navigateAdmin(false, false);
           setStudio(false);
           uploads.clear();
           setInput('');
@@ -357,6 +373,7 @@ export default function App() {
     });
   }
   function switchTo(id: string | null, save = true) {
+    if (board) showBoard(false);
     if (save) saveDraft();
     const d = drafts.current.get(id);
     uploads.clear();
@@ -412,10 +429,11 @@ export default function App() {
       const r = await fetch('/api/auth/logout', { method: 'POST' });
       if (!r.ok) throw Error();
       cancelAll();
+      setBoard(false);
       setInput('');
       setMode('auto');
       setUser(null);
-      navigateAdmin(false);
+      navigateAdmin(false, false);
       setStudio(false);
     } catch {
       window.alert('退出失败，请检查网络后重试。');
@@ -454,7 +472,7 @@ export default function App() {
     });
   }
 
-  async function track(id: string, reply: Message, taskId: string, signal: AbortSignal) {
+  async function track(id: string, reply: Message, taskId: string, signal: AbortSignal, status?: string) {
     const start = reply.startedAt || Date.now();
     let failures = 0;
     let immediate = !!reply.taskId;
@@ -462,7 +480,7 @@ export default function App() {
       taskId,
       error: false,
       content: '',
-      phase: 'submitted',
+      phase: status === 'queued' ? 'queued' : status === 'processing' ? 'generating' : 'submitted',
       progress: undefined,
       startedAt: start,
       finishedAt: undefined,
@@ -485,7 +503,7 @@ export default function App() {
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
       }).catch(() => null);
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-      if (response?.status === 404) {
+      if (response?.status === 404 || response?.status === 410) {
         updateMessage(id, reply.id, {
           error: true,
           taskId: undefined,
@@ -523,6 +541,9 @@ export default function App() {
         await finishMedia(id, reply, task);
         return;
       }
+      if (!['queued', 'processing'].includes(task.status)) {
+        throw new Error('无法识别任务状态，稍后可以继续查询。');
+      }
       updateMessage(id, reply.id, {
         phase: task.status === 'queued' ? 'queued' : 'generating',
         progress: Number.isFinite(task.progress) ? task.progress : undefined,
@@ -530,7 +551,8 @@ export default function App() {
     }
   }
   async function resume(id: string, reply: Message) {
-    if (!user || !reply.taskId || busy) return;
+    if (!user || !reply.taskId || !reply.kind || !allowed(reply.kind) ||
+        controllers.current.has(id) || conversations.find(c => c.id === id)?.messages.some(pending)) return;
     await exclusive(
       prefix(user.id) + id,
       () => runPoll(id, reply),
@@ -545,7 +567,7 @@ export default function App() {
     } catch (e) {
       updateMessage(id, reply.id, {
         error: true,
-        content: controller.signal.aborted ? '已停止查询。' : (e as Error).message,
+        content: controller.signal.aborted ? '查询已暂停，任务仍可能在运行。' : (e as Error).message,
         phase: 'paused',
         finishedAt: Date.now(),
       });
@@ -559,20 +581,21 @@ export default function App() {
     overrideHistory?: Message[],
     retryOptions?: Message,
     production?: Production,
+    creation?: Creation,
   ) {
-    if (!production && (uploads.reading.current || (!override && incompatible))) return;
+    if (!creation && !production && (uploads.reading.current || (!override && incompatible))) return;
     const files = override ? [] : uploads.files;
     const text =
       (override ?? input).trim() ||
       (mode === 'chat' && files.length ? '请分析这些附件，提炼要点并指出需要核实的内容。' : '');
     const chosenMode = overrideMode ?? mode;
-    if (!text || (!production && busy) || loadingNew.current) return;
+    if (!text || (!creation && !production && busy) || loadingNew.current) return;
     if (!user) return;
     if (!allowed(chosenMode)) {
       setNotice('该功能未获授权，请联系总管理员。');
       return;
     }
-    const id = production ? crypto.randomUUID() : activeId || crypto.randomUUID();
+    const id = production || creation ? crypto.randomUUID() : activeId || crypto.randomUUID();
     if (controllers.current.has(id)) return;
     loadingNew.current = true;
     await exclusive(
@@ -580,8 +603,10 @@ export default function App() {
       async () => {
         loadingNew.current = false;
         if (account.current !== user.id) return;
-        if (production) saveDraft();
-        else drafts.current.delete(activeId);
+        if (!creation) {
+          if (production) saveDraft();
+          else drafts.current.delete(activeId);
+        }
         const disk = readRow(prefix(user.id) + id);
         const previous =
           overrideHistory ?? disk?.messages ?? conversations.find((c) => c.id === id)?.messages ?? [];
@@ -589,8 +614,8 @@ export default function App() {
           chosenMode === 'chat'
             ? {}
             : {
-                size: production?.size || retryOptions?.size || ratio[chosenMode],
-                duration: production?.duration || retryOptions?.duration || duration,
+                size: creation?.size || production?.size || retryOptions?.size || ratio[chosenMode],
+                duration: creation?.duration || production?.duration || retryOptions?.duration || duration,
               };
         const userMessage: Message = {
           files: files.map((f) => f.name),
@@ -607,7 +632,7 @@ export default function App() {
           phase: 'connecting',
           startedAt: Date.now(),
           kind: chosenMode === 'chat' ? undefined : chosenMode,
-          hasReference: !!production || !!files.length,
+          hasReference: !!creation?.reference_image || !!production || !!files.length,
         };
         setConversations((items) => {
           const found = items.find((c) => c.id === id);
@@ -620,15 +645,17 @@ export default function App() {
             ...items,
           ];
         });
-        setActiveId(id);
-        setInput('');
-        if (production) {
-          setMode('auto');
-          setDuration(5);
-          setRatio({ image: '1:1', video: '16:9' });
+        if (!creation) {
+          setActiveId(id);
+          setInput('');
+          if (production) {
+            setMode('auto');
+            setDuration(5);
+            setRatio({ image: '1:1', video: '16:9' });
+          }
+          if (files.length) uploads.remember(files);
+          uploads.clear(!!production);
         }
-        if (files.length) uploads.remember(files);
-        uploads.clear(!!production);
         const controller = begin(id);
         try {
           if (chosenMode === 'chat') {
@@ -654,7 +681,7 @@ export default function App() {
               finishedAt: Date.now(),
             });
           } else {
-            const reference_image = files[0]?.value;
+            const reference_image = creation?.reference_image ?? files[0]?.value;
             const body = production ?? {
               prompt: text,
               size: options.size,
@@ -666,12 +693,24 @@ export default function App() {
               headers: authHeaders,
               body: JSON.stringify(body),
               signal: controller.signal,
+            }).catch(() => {
+              throw new Error('未收到提交结果，任务可能已创建。请先核对任务记录，避免重复提交。');
             });
             const task = await parseJson(response);
-            updateMessage(id, reply.id, { phase: task.url || task.media?.length ? 'saving' : 'submitted' });
-            if (task.url || task.media?.length) await finishMedia(id, reply, task);
-            else if (task.id) await track(id, reply, task.id, controller.signal);
-            else throw new Error(task.error || '没有收到任务编号。');
+            if (task.url || task.media?.length) {
+              updateMessage(id, reply.id, { phase: 'saving' });
+              await finishMedia(id, reply, task);
+            } else if (task.id) {
+              // A read failure leaves a valid task. Only an explicit terminal result clears its ID.
+              try {
+                await track(id, reply, task.id, controller.signal, task.status);
+              } catch (error) {
+                updateMessage(id, reply.id, {
+                  phase: 'paused', error: true, finishedAt: Date.now(),
+                  content: controller.signal.aborted ? '查询已暂停，任务仍可能在运行。' : (error as Error).message,
+                });
+              }
+            } else throw new Error(task.error || '没有收到任务编号。');
           }
         } catch (error) {
           if (controller.signal.aborted)
@@ -846,6 +885,14 @@ export default function App() {
             <span className="model-name">lvovl Ai</span>
           </div>
           <div className="topbar-right">
+            {hasCanvas && (
+              <button className="canvas-entry" aria-pressed={inCanvas} onClick={() => showBoard(!inCanvas)}>
+                {inCanvas ? <MessageSquare size={16} /> : <PanelsTopLeft size={16} />}
+                {inCanvas ? '回到对话' : '创作画布'}
+                {!inCanvas && conversations.some(c => c.messages.some(m => m.kind && pending(m))) &&
+                  <i className="mc-breathe" aria-label="有生成任务进行中" />}
+              </button>
+            )}
             {allowed('video') && (
               <button
                 className="vs-entry"
@@ -863,6 +910,22 @@ export default function App() {
             </button>
           </div>
         </header>
+        {visitedCanvas && hasCanvas && historyUserId === user.id && (
+          <Suspense fallback={<div className="canvas-loading" role="status"><i className="mc-breathe" />载入画布…</div>}>
+            <Canvas key={user.id} userId={user.id} visible={inCanvas} threads={conversations} running={running}
+              image={allowed('image')} video={allowed('video')}
+              create={data => {
+                if (loadingNew.current || !allowed(data.kind) || historyUserId !== user.id) return false;
+                void send(data.prompt, data.kind, [], undefined, undefined, data);
+                return true;
+              }}
+              action={(cmd, id, m) => {
+                if (cmd === 'open') selectConversation(id);
+                if (cmd === 'resume') void resume(id, m);
+                if (cmd === 'pause') controllers.current.get(id)?.abort();
+              }} />
+          </Suspense>
+        )}
         <main className={`conversation ${active ? 'has-messages' : ''}`}>
           {!active ? (
             <div className="welcome">
@@ -903,7 +966,7 @@ export default function App() {
                         <Sparkles size={15} />
                       </div>
                     )}
-                    <div className={`message-content ${m.error ? 'error-message' : ''}`}>
+                    <div className={`message-content ${m.error ? 'error-message' : ''} ${m.kind && m.role === 'assistant' ? 'media-message' : ''}`}>
                       {m.role === 'user' ? (
                         <div className="user-bubble">
                           {m.files?.map((name, i) => (
@@ -915,12 +978,21 @@ export default function App() {
                         </div>
                       ) : (
                         <div className="assistant-text">
+                          {m.kind && pending(m) && (
+                            <button className="mc-inline" onClick={() => showBoard(true)} disabled={!allowed(m.kind)}>
+                              <i className="mc-breathe" aria-hidden="true" />
+                              <span role="status">{m.phase === 'queued' ? '排队中' : m.phase === 'retrying' ? '重新连接中' :
+                                m.phase === 'connecting' ? '正在提交' : m.phase === 'saving' ? '准备预览' :
+                                m.phase === 'submitted' ? '已提交' : m.kind === 'video' ? '正在生成视频' : '正在生成图片'}</span>
+                              <small>{m.size}{m.kind === 'video' ? ' · ' + m.duration + ' 秒' : ''} · 在画布中查看</small>
+                            </button>
+                          )}
                           {m.phase && m.startedAt && (
                             <ActivityTrace
                               key={m.id}
                               kind={m.kind}
                               phase={m.phase}
-                              progress={m.progress}
+                              progress={m.kind ? undefined : m.progress}
                               startedAt={m.startedAt}
                               finishedAt={m.finishedAt}
                             />

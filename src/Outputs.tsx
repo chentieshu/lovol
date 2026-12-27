@@ -42,6 +42,15 @@ export async function storeMedia(media: Artifact[], userId: string, notify: (s:s
   }));
 }
 
+export async function previewUrl(url: string | undefined, userId: string, kind: string) {
+  if (url?.startsWith('stored:')) {
+    if (!url.startsWith('stored:' + userId + '/')) return;
+    url = await fileOp(url.slice(7), 'get').catch(() => undefined);
+  }
+  const item = mediaItem(url, '', kind);
+  return item?.kind === kind ? item.url : undefined;
+}
+
 export function removeMedia(media: Artifact[] = [], userId: string) {
   for (const item of media) if (item.url.startsWith('stored:' + userId + '/')) {
     void fileOp(item.url.slice(7), 'delete').catch(() => undefined);
